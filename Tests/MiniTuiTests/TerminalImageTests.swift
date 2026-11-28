@@ -2,6 +2,23 @@ import Testing
 import Foundation
 @testable import MiniTui
 
+@Test("allocates IDs that fit a signed 32-bit integer")
+func kittyIDsFitSigned32Bit() {
+    #expect(allocateImageId(unitInterval: 0) == 1)
+    #expect(allocateImageId(unitInterval: 0.999999999999) == 0x7fffffff)
+    for _ in 0..<1000 {
+        let id = allocateImageId()
+        #expect(id >= 1 && id <= 0x7fffffff)
+    }
+}
+
+@Test("hyperlink URL limit uses UTF-16 code units")
+func hyperlinkUTF16Limit() {
+    let accepted = String(repeating: "😀", count: 4096)
+    #expect(hyperlink("visible", url: accepted).contains("\u{1B}]8;;"))
+    #expect(hyperlink("visible", url: accepted + "x") == "visible")
+}
+
 @Test("detects Warp Kitty graphics support")
 func detectsWarpCapabilities() {
     for environment in [

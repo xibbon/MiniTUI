@@ -100,6 +100,7 @@ public final class SettingsList: SystemCursorAware, MouseFocusOwner {
     private let maxVisible: Int
     private let onChange: (String, String) -> Void
     private let onCancel: () -> Void
+    private let keybindings: TUIKeybindingsManager?
     public var usesSystemCursor = false
 
     private var submenuComponent: Component?
@@ -114,7 +115,8 @@ public final class SettingsList: SystemCursorAware, MouseFocusOwner {
         theme: SettingsListTheme,
         onChange: @escaping (String, String) -> Void,
         onCancel: @escaping () -> Void,
-        options: SettingsListOptions = SettingsListOptions()
+        options: SettingsListOptions = SettingsListOptions(),
+        keybindings: TUIKeybindingsManager? = nil
     ) {
         self.items = items
         self.filteredItems = items
@@ -122,6 +124,7 @@ public final class SettingsList: SystemCursorAware, MouseFocusOwner {
         self.theme = theme
         self.onChange = onChange
         self.onCancel = onCancel
+        self.keybindings = keybindings
         self.searchEnabled = options.enableSearch
         if self.searchEnabled {
             self.searchInput = Input()
@@ -162,7 +165,7 @@ public final class SettingsList: SystemCursorAware, MouseFocusOwner {
             return
         }
 
-        let kb = getKeybindings()
+        let kb = keybindings ?? getKeybindings()
         let displayItems = getDisplayItems()
         if kb.matches(data, TUIKeybinding.selectUp) {
             guard !displayItems.isEmpty else { return }
@@ -361,9 +364,13 @@ public final class SettingsList: SystemCursorAware, MouseFocusOwner {
 
     private func addHintLine(into lines: inout [String]) {
         lines.append("")
+        let bindings = keybindings ?? getKeybindings()
+        let confirm = (bindings.getKeys(TUIKeybinding.selectConfirm) + ["space"]).joined(separator: "/")
+        let cancel = bindings.getKeys(TUIKeybinding.selectCancel).joined(separator: "/")
+        let keysHint = "\(confirm) to change · \(cancel) to cancel"
         let hint = searchEnabled
-            ? "  Type to search · Enter/Space to change · Esc to cancel"
-            : "  Enter/Space to change · Esc to cancel"
+            ? "  Type to search · \(keysHint)"
+            : "  \(keysHint)"
         lines.append(theme.hint(hint))
     }
 }

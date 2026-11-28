@@ -506,7 +506,8 @@ public func setCapabilities(_ capabilities: TerminalCapabilities?) {
 /// Caller should consult `getCapabilities().hyperlinks` before using this — the helper itself
 /// always emits the escape so it can be unit-tested independently of capability detection.
 public func hyperlink(_ text: String, url: String) -> String {
-    "\u{001B}]8;;\(url)\u{001B}\\\(text)" + osc8HyperlinkCloseStringTerminator
+    guard url.utf16.count <= 8192 else { return text }
+    return "\u{001B}]8;;\(url)\u{001B}\\\(text)" + osc8HyperlinkCloseStringTerminator
 }
 
 /// Return cached terminal capabilities, detecting once if needed.
@@ -542,9 +543,13 @@ public func resetCapabilitiesCache() {
 }
 
 /// Allocate a random image ID for Kitty graphics protocol.
-/// Returns a random ID in range [1, 0xffffffff] to avoid collisions.
+/// Returns a random ID in range [1, 0x7fffffff] to avoid collisions.
 public func allocateImageId() -> UInt32 {
-    return UInt32.random(in: 1...0xfffffffe)
+    allocateImageId(unitInterval: Double.random(in: 0..<1))
+}
+
+func allocateImageId(unitInterval: Double) -> UInt32 {
+    UInt32((unitInterval * Double(0x7fffffff)).rounded(.down)) + 1
 }
 
 /// Delete a specific Kitty graphics image by ID.

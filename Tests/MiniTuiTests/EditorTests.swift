@@ -206,8 +206,8 @@ func historyNoConsecutiveDuplicates() {
 }
 
 @MainActor
-@Test("allows non-consecutive duplicates in history")
-func historyAllowsNonConsecutiveDuplicates() {
+@Test("moves a non-consecutive duplicate to the most recent position")
+func historyMovesNonConsecutiveDuplicate() {
     let editor = Editor(theme: defaultEditorTheme)
     editor.addToHistory("first")
     editor.addToHistory("second")
@@ -217,7 +217,21 @@ func historyAllowsNonConsecutiveDuplicates() {
     editor.handleInput("\u{001B}[A")
     #expect(editor.getText() == "second")
     editor.handleInput("\u{001B}[A")
-    #expect(editor.getText() == "first")
+    #expect(editor.getText() == "second")
+}
+
+@MainActor
+@Test("does not grow when the same prompts are re-added")
+func historyDoesNotGrowWhenReadded() {
+    let editor = Editor(theme: defaultEditorTheme)
+    for prompt in ["p1", "p2", "p3", "p4", "p5"] { editor.addToHistory(prompt) }
+    for prompt in ["p1", "p2", "p3"] { editor.addToHistory(prompt) }
+    var browsed: [String] = []
+    for _ in 0..<6 {
+        editor.handleInput("\u{1B}[A")
+        browsed.append(editor.getText())
+    }
+    #expect(browsed == ["p3", "p2", "p1", "p5", "p4", "p4"])
 }
 
 @MainActor

@@ -49,7 +49,7 @@ struct KittyMainScreenRendererTests {
         #expect(!output.contains(sequence + "\r\n\u{001B}[2K"))
     }
 
-    @Test("use a full redraw when image row clearing would scroll")
+    @Test("use a full redraw when a Kitty image is taller than the screen")
     func unsafeImagePreclearFallsBack() {
         let terminal = KittyRecordingTerminal()
         terminal.rows = 2
@@ -62,6 +62,26 @@ struct KittyMainScreenRendererTests {
         let output = terminal.writes.joined()
         #expect(output.contains("\u{001B}[2J"))
         #expect(output.contains(sequence))
+    }
+
+    // fd68df1cf: an appended image can scroll when its rows fit the screen.
+    @Test("appends Kitty images that scroll the screen without a full redraw")
+    func appendedImageScrollsNormally() {
+        let terminal = KittyRecordingTerminal()
+        terminal.rows = 5
+        let renderer = MainScreenRenderer(terminal: terminal)
+        renderer.present(frame(["l0", "l1", "l2", "l3", "l4"], height: 5))
+        terminal.writes.removeAll()
+
+        let sequence = image(id: 48, rows: 3)
+        renderer.present(frame(["l0", "l1", "l2", "l3", "l4", sequence, "", "", "after"], height: 5))
+        let output = terminal.writes.joined()
+        #expect(!output.contains("\u{1B}[2J"))
+        #expect(!output.contains("\u{1B}[3J"))
+        #expect(output.contains("\u{1B}[2K\r\n\u{1B}[2K\r\n\u{1B}[2K\u{1B}[2A" + sequence + "\u{1B}[2B"))
+        terminal.writes.removeAll()
+        renderer.present(frame(["l0", "l1", "l2", "l3", "l4", sequence, "", "", "after", "more"], height: 5))
+        #expect(!terminal.writes.joined().contains("\u{1B}[2J"))
     }
 
     @Test("reserve visible image rows before a full-redraw placement")

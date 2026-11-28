@@ -624,11 +624,14 @@ public final class Markdown: Component {
             defaultStylePrefix = ""
             let quoteLines = renderBlocks(Array(blockquote.children), width: max(1, width - 2), context: quoteContext)
             defaultStylePrefix = savedDefaultStylePrefix
-            return quoteLines.map { line in
+            return quoteLines.flatMap { line -> [String] in
                 let lineWithRestoredQuoteStyle = quoteStylePrefix.isEmpty
                     ? line
                     : line.replacingOccurrences(of: "\u{001B}[0m", with: "\u{001B}[0m\(quoteStylePrefix)")
-                return theme.quoteBorder("│ ") + "\u{001B}[0m" + quoteStyle(lineWithRestoredQuoteStyle)
+                let styled = quoteStyle(lineWithRestoredQuoteStyle)
+                return wrapTextWithAnsi(styled, width: max(1, width - 2)).map {
+                    theme.quoteBorder("│ ") + "\u{001B}[0m" + $0
+                }
             }
         }
 
@@ -734,8 +737,8 @@ public final class Markdown: Component {
         if markup is LineBreak {
             return "\n"
         }
-        if let soft = markup as? SoftBreak {
-            return soft.plainText
+        if markup is SoftBreak {
+            return "\n"
         }
         if let del = markup as? Strikethrough {
             return theme.strikethrough(renderInlineChildren(del, context: context)) + context.stylePrefix
@@ -861,20 +864,23 @@ public final class Markdown: Component {
 
         for (index, item) in listItems.enumerated() {
             let bullet = ordered ? "\(startIndex + index). " : "- "
+            let continuation = indent + String(repeating: " ", count: visibleWidth(bullet))
             let itemLines = renderListItem(item, depth: depth, context: context)
 
             if let first = itemLines.first {
                 if first.isNested {
                     lines.append(first.text)
                 } else {
-                    lines.append(indent + theme.listBullet(bullet) + first.text)
+                    let parts = first.text.components(separatedBy: "\n")
+                    lines.append(indent + theme.listBullet(bullet) + parts[0])
+                    lines.append(contentsOf: parts.dropFirst().map { continuation + $0 })
                 }
 
                 for line in itemLines.dropFirst() {
                     if line.isNested {
                         lines.append(line.text)
                     } else {
-                        lines.append(indent + "  " + line.text)
+                        lines.append(contentsOf: line.text.components(separatedBy: "\n").map { continuation + $0 })
                     }
                 }
             } else {

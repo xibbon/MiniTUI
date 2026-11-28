@@ -638,6 +638,79 @@ struct StdinBufferTests {
 
     @Suite("Bracketed Paste")
     struct BracketedPasteTests {
+        @Test("should find an end marker split across chunks at any position")
+        func splitEndAtAnyPosition() {
+            let input = "\u{1B}[200~ab\u{1B}[201~c"
+            for chunkSize in 1...input.count {
+                let buffer = StdinBuffer(options: StdinBufferOptions(timeout: 10))
+                var pastes: [String] = []
+                var data: [String] = []
+                _ = buffer.on(.paste) { pastes.append($0) }
+                _ = buffer.on(.data) { data.append($0) }
+                let characters = Array(input)
+                for offset in stride(from: 0, to: characters.count, by: chunkSize) {
+                    buffer.process(String(characters[offset..<min(offset + chunkSize, characters.count)]))
+                }
+                #expect(pastes == ["ab"], "chunk size \(chunkSize)")
+                #expect(data == ["c"], "chunk size \(chunkSize)")
+                buffer.destroy()
+            }
+        }
+
+        @Test("paste preserves joined graphemes at every scalar split")
+        func splitInsideJoinedGraphemes() {
+            let start = "\u{1B}[200~"
+            let end = "\u{1B}[201~"
+            let contents = [
+                "pre e\u{0301} middle 🇺🇸 tail",
+                "pre 🇺🇸 middle e\u{0301} tail",
+                "middle text e\u{0301}",
+                "middle text 🇺🇸",
+            ]
+            for content in contents {
+                let input = start + content + end + "after"
+                var split = input.unicodeScalars.startIndex
+                while split != input.unicodeScalars.endIndex {
+                    split = input.unicodeScalars.index(after: split)
+                    let buffer = StdinBuffer(options: StdinBufferOptions(timeout: 10))
+                    var pastes: [String] = []
+                    var data: [String] = []
+                    _ = buffer.on(.paste) { pastes.append($0) }
+                    _ = buffer.on(.data) { data.append($0) }
+                    buffer.process(String(input[..<split]))
+                    buffer.process(String(input[split...]))
+                    #expect(pastes == [content], "split at scalar offset \(input.unicodeScalars.distance(from: input.startIndex, to: split))")
+                    #expect(data.joined() == "after", "split at scalar offset \(input.unicodeScalars.distance(from: input.startIndex, to: split))")
+                    buffer.destroy()
+                }
+            }
+        }
+
+        @Test("four MiB paste scans a linear number of UTF-8 bytes")
+        func largePasteScanIsLinear() {
+            let buffer = StdinBuffer(options: StdinBufferOptions(timeout: 10))
+            var pastes: [String] = []
+            _ = buffer.on(.paste) { pastes.append($0) }
+            buffer.process("\u{1B}[200~")
+            let chunk = String(repeating: "x", count: 4096)
+            for _ in 0..<1024 { buffer.process(chunk) }
+            buffer.process("\u{1B}[201~")
+            #expect(pastes.first?.count == 4 * 1024 * 1024)
+            #expect(buffer.pasteScanByteCount <= 4 * 1024 * 1024 + 1024 * 8)
+        }
+
+        @Test("a growing combining grapheme keeps the paste scan bounded")
+        func growingGraphemeScanIsLinear() {
+            let buffer = StdinBuffer(options: StdinBufferOptions(timeout: 10))
+            var pastes: [String] = []
+            _ = buffer.on(.paste) { pastes.append($0) }
+            buffer.process("\u{1B}[200~e")
+            for _ in 0..<1024 { buffer.process("\u{0301}") }
+            buffer.process("\u{1B}[201~")
+            #expect(pastes == ["e" + String(repeating: "\u{0301}", count: 1024)])
+            #expect(buffer.pasteScanByteCount <= 1024 * 12 + 20)
+        }
+
         @Test("should emit paste event for complete bracketed paste")
         func completeBracketedPaste() {
             var emittedSequences: [String] = []

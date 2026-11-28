@@ -2,6 +2,59 @@ import Testing
 import MiniTui
 
 @MainActor
+@Test("keeps soft line breaks in ordinary paragraphs")
+func markdownSoftBreaksInParagraphs() {
+    for (source, expected) in [
+        ("plain one\nplain two", ["plain one", "plain two"]),
+        ("costs $5 and\nmore text", ["costs $5 and", "more text"]),
+        ("pay $5 or $6\nnext", ["pay $5 or $6", "next"]),
+    ] {
+        let output = Markdown(source, paddingX: 0, paddingY: 0, theme: defaultMarkdownTheme)
+            .render(width: 80).map { stripAnsiCodes($0).trimmedRight() }
+        #expect(output == expected)
+    }
+}
+
+@MainActor
+@Test("keeps soft line breaks and prefixes in list items and blockquotes")
+func markdownSoftBreaksInContainers() {
+    let list = Markdown("- first\n  second", paddingX: 0, paddingY: 0, theme: defaultMarkdownTheme)
+        .render(width: 80).map { stripAnsiCodes($0).trimmedRight() }
+    #expect(list == ["- first", "  second"])
+    let quote = Markdown("> first\n> second", paddingX: 0, paddingY: 0, theme: defaultMarkdownTheme)
+        .render(width: 80).map { stripAnsiCodes($0).trimmedRight() }
+    #expect(quote == ["│ first", "│ second"])
+}
+
+@MainActor
+@Test("keeps Markdown after an unclosed currency dollar sign")
+func keepsMarkdownAfterUnclosedCurrencyDollar() {
+    let cases: [(String, [String])] = [
+        ("Costs +$50 for **this** option.", ["Costs +$50 for this option."]),
+        ("**A:** costs +$50 (once).\n**B:** next.", ["A: costs +$50 (once).", "B: next."]),
+        ("**A:** costs $x + y\n**B:** next.", ["A: costs $x + y", "B: next."]),
+    ]
+    for (source, expected) in cases {
+        for renderLatex in [false, true] {
+            let markdown = Markdown(source, paddingX: 0, paddingY: 0, theme: defaultMarkdownTheme,
+                options: MarkdownOptions(renderLatex: renderLatex))
+            #expect(markdown.render(width: 80).map { stripAnsiCodes($0).trimmedRight() } == expected)
+        }
+    }
+}
+
+@MainActor
+@Test("should not hyperlink a bare URL that runs into a very long line")
+func markdownLongBareURL() {
+    let url = "https://example.com/path,data:" + String(repeating: "x", count: 20_000)
+    let markdown = Markdown(url, paddingX: 0, paddingY: 0, theme: defaultMarkdownTheme)
+    let output = markdown.render(width: 80).joined()
+    #expect(!output.contains("\u{1B}]8;"))
+    #expect(output.count < 3 * url.count)
+    #expect(stripAnsiCodes(output).filter { !$0.isWhitespace } == url)
+}
+
+@MainActor
 @Test("normalizes backslash escapes by default and preserves them on request")
 func markdownBackslashEscapeOption() {
     let source = "\\\""

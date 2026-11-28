@@ -410,9 +410,9 @@ public final class MainScreenRenderer: TuiRenderer {
                 let line = newLines[i]
                 let reserved = isImageLine(line) ? kittyReservedRows(newLines, at: i, through: renderEnd) : 1
                 if reserved > 1 {
-                    let imageStartScreenRow = i - viewportTop
-                    if imageStartScreenRow < 0 || imageStartScreenRow + reserved > frame.height {
-                        fullRender(clear: true, reason: "Kitty image pre-clear would scroll")
+                    // fd68df1cf: row reservation may scroll like any appended line.
+                    if reserved > frame.height {
+                        fullRender(clear: true, reason: "Kitty image taller than screen")
                         return
                     }
                     buffer += "\u{001B}[2K"
@@ -501,6 +501,10 @@ public final class MainScreenRenderer: TuiRenderer {
 
     @discardableResult
     func writeCrashDump(_ line: String, index: Int, lines: [String], frame: TuiRenderFrame) -> URL {
+        writeCrashDumpResult(line, index: index, lines: lines, frame: frame).url
+    }
+
+    func writeCrashDumpResult(_ line: String, index: Int, lines: [String], frame: TuiRenderFrame) -> (url: URL, status: String) {
         let origin = frame.lineOrigins.flatMap { index < $0.count ? $0[index] : nil }
         let crashLogPath = crashLogURL
         let formatter = ISO8601DateFormatter()
@@ -528,11 +532,10 @@ public final class MainScreenRenderer: TuiRenderer {
                 withIntermediateDirectories: true
             )
             try crashData.write(to: crashLogPath, atomically: true, encoding: .utf8)
+            return (crashLogPath, "Debug log written to: \(crashLogPath.path)")
         } catch {
-            // Best-effort logging, continue to crash.
+            return (crashLogPath, "Could not write debug log to \(crashLogPath.path): \(error.localizedDescription)")
         }
-
-        return crashLogPath
     }
 
     private func reportOverlongLine(
@@ -542,8 +545,7 @@ public final class MainScreenRenderer: TuiRenderer {
         frame: TuiRenderFrame
     ) -> Never {
         let origin = frame.lineOrigins.flatMap { index < $0.count ? $0[index] : nil }
-        let crashLogPath = crashLogURL
-        writeCrashDump(line, index: index, lines: lines, frame: frame)
+        let crashLog = writeCrashDumpResult(line, index: index, lines: lines, frame: frame)
 
         onRenderFailure()
 
@@ -557,7 +559,7 @@ public final class MainScreenRenderer: TuiRenderer {
         errorLines.append("This is likely caused by a custom TUI component not truncating its output.")
         errorLines.append("Use visibleWidth() to measure and truncateToWidth() to truncate lines.")
         errorLines.append("")
-        errorLines.append("Debug log written to: \(crashLogPath.path)")
+        errorLines.append(crashLog.status)
         let errorMessage = errorLines.joined(separator: "\n")
         // Internal component contract violation: renderers must not emit lines wider
         // than the terminal. Crash after writing a debug log.

@@ -315,6 +315,11 @@ public final class StdinBuffer {
     private let escapeTimeoutSeconds: TimeInterval
     private var pasteMode = false
     private var pasteBuffer = ""
+    /// At most five scalars can start an end marker across a chunk boundary.
+    private var pasteTail = ""
+    private var pasteByteCount = 0
+    /// UTF-8 bytes searched for a bracketed paste end marker, for linear-scan tests.
+    private(set) var pasteScanByteCount = 0
     private var pendingKittyDuplicate: Character?
     private let listeners = StdinBufferListeners()
 
@@ -341,15 +346,28 @@ public final class StdinBuffer {
         buffer += text
 
         if pasteMode {
+            let searched = pasteTail + buffer
+            pasteScanByteCount += searched.utf8.count
+            let endRange = searched.range(of: bracketedPasteEnd)
+            let endOffset = endRange.map {
+                pasteByteCount - pasteTail.utf8.count
+                    + searched.utf8.distance(from: searched.utf8.startIndex, to: $0.lowerBound)
+            }
             pasteBuffer += buffer
+            pasteByteCount += buffer.utf8.count
+            pasteTail = String(searched.unicodeScalars.suffix(bracketedPasteEnd.unicodeScalars.count - 1))
             buffer = ""
 
-            if let endRange = pasteBuffer.range(of: bracketedPasteEnd) {
-                let pastedContent = String(pasteBuffer[..<endRange.lowerBound])
-                let remaining = String(pasteBuffer[endRange.upperBound...])
+            if let endOffset {
+                let start = pasteBuffer.utf8.index(pasteBuffer.utf8.startIndex, offsetBy: endOffset)
+                let end = pasteBuffer.utf8.index(start, offsetBy: bracketedPasteEnd.utf8.count)
+                let pastedContent = String(pasteBuffer[..<start])
+                let remaining = String(pasteBuffer[end...])
 
                 pasteMode = false
                 pasteBuffer = ""
+                pasteTail = ""
+                pasteByteCount = 0
 
                 emit(.paste, payload: decodeCtrlLetterEscapesInPaste(pastedContent))
 
@@ -372,6 +390,9 @@ public final class StdinBuffer {
             buffer = String(buffer[startRange.upperBound...])
             pasteMode = true
             pasteBuffer = buffer
+            pasteByteCount = buffer.utf8.count
+            pasteScanByteCount += buffer.utf8.count
+            pasteTail = String(buffer.unicodeScalars.suffix(bracketedPasteEnd.unicodeScalars.count - 1))
             buffer = ""
 
             if let endRange = pasteBuffer.range(of: bracketedPasteEnd) {
@@ -380,6 +401,8 @@ public final class StdinBuffer {
 
                 pasteMode = false
                 pasteBuffer = ""
+                pasteTail = ""
+                pasteByteCount = 0
 
                 emit(.paste, payload: decodeCtrlLetterEscapesInPaste(pastedContent))
 
@@ -440,6 +463,9 @@ public final class StdinBuffer {
         buffer = ""
         pasteMode = false
         pasteBuffer = ""
+        pasteTail = ""
+        pasteByteCount = 0
+        pasteScanByteCount = 0
         pendingKittyDuplicate = nil
     }
 

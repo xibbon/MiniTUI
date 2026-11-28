@@ -43,11 +43,48 @@ private final class CustomExitTerminal: Terminal {
     func setTitle(_ title: String) {}
 }
 
+private final class CrashLine: Component {
+    var overflow = false
+    func render(width: Int) -> [String] { [overflow ? String(repeating: "x", count: width + 20) : "ok"] }
+}
+
+private final class CrashTerminal: Terminal {
+    var columns: Int { 40 }
+    var rows: Int { 10 }
+    var kittyProtocolActive: Bool { false }
+    func start(onInput: @escaping (String) -> Void, onResize: @escaping () -> Void) {}
+    func stop() { writeExitBytes("MT1-STOPPED\n") }
+    func drainInput(maxMs: Int, idleMs: Int) {}
+    func write(_ data: String) {}
+    func moveBy(lines: Int) {}
+    func hideCursor() {}
+    func showCursor() {}
+    func clearLine() {}
+    func clearFromCursor() {}
+    func clearScreen() {}
+    func setTitle(_ title: String) {}
+}
+
 @main
 struct ExitRestoreFixture {
     @MainActor
     static func main() async {
         let mode = CommandLine.arguments.dropFirst().first ?? "exit-alt"
+        if mode == "crash-write" {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("mt1-crash-\(UUID())")
+            try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let blocked = root.appendingPathComponent("not-a-directory")
+            try! Data().write(to: blocked)
+            let tui = TUI(terminal: CrashTerminal(), logDirectory: blocked.path)
+            let line = CrashLine()
+            tui.addChild(line)
+            tui.start()
+            try? await Task.sleep(for: .milliseconds(100))
+            line.overflow = true
+            tui.requestRender()
+            try? await Task.sleep(for: .seconds(1))
+            exit(1)
+        }
         if mode.hasPrefix("custom") {
             let tui = TUI(terminal: CustomExitTerminal(exitDuringStart: mode == "custom-start",
                                                       exitDuringAltStart: mode == "custom-alt-start"))

@@ -385,11 +385,11 @@ open class Editor: SystemCursorAware, KillBufferAware, EditorComponent {
         setAutocompleteTriggerCharacters(provider.triggerCharacters)
     }
 
-    /// Add a string to the history, ignoring empty or duplicate entries.
+    /// Add a prompt to history. Move an existing prompt to the most recent position.
     public func addToHistory(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if history.first == trimmed { return }
+        if let existing = history.firstIndex(of: trimmed) { history.remove(at: existing) }
         history.insert(trimmed, at: 0)
         if history.count > 100 {
             history.removeLast()
@@ -587,52 +587,12 @@ open class Editor: SystemCursorAware, KillBufferAware, EditorComponent {
             }
 
             if kb.matches(input, TUIKeybinding.inputTab) {
-                if let selected = autocompleteList.getSelectedItem(), let provider = autocompleteProvider {
-                    pushUndoSnapshot()
-                    setLastAction(nil)
-                    let result = provider.applyCompletion(
-                        lines: state.lines,
-                        cursorLine: state.cursorLine,
-                        cursorCol: state.cursorCol,
-                        item: selected,
-                        prefix: autocompletePrefix
-                    )
-                    state.lines = result.lines
-                    state.cursorLine = result.cursorLine
-                    setCursorCol(result.cursorCol)
-                    cancelAutocomplete()
-                    onChange?(getText())
-                }
+                if applySelectedCompletion() { onChange?(getText()) }
                 return
             }
 
             if kb.matches(input, TUIKeybinding.selectConfirm) {
-                if let selected = autocompleteList.getSelectedItem(), let provider = autocompleteProvider {
-                    let currentLine = state.lines[safe: state.cursorLine] ?? ""
-                    let beforeCursor = currentLine.prefixCharacters(state.cursorCol)
-                    let submitsCommand = autocompletePrefix.hasPrefix("/")
-                        && isInSlashCommandNameContext(beforeCursor)
-                    pushUndoSnapshot()
-                    setLastAction(nil)
-                    let result = provider.applyCompletion(
-                        lines: state.lines,
-                        cursorLine: state.cursorLine,
-                        cursorCol: state.cursorCol,
-                        item: selected,
-                        prefix: autocompletePrefix
-                    )
-                    state.lines = result.lines
-                    state.cursorLine = result.cursorLine
-                    setCursorCol(result.cursorCol)
-
-                    if submitsCommand {
-                        cancelAutocomplete()
-                    } else {
-                        cancelAutocomplete()
-                        onChange?(getText())
-                        return
-                    }
-                }
+                if confirmAutocomplete() == .applied { return }
             }
         }
 
@@ -1981,6 +1941,37 @@ open class Editor: SystemCursorAware, KillBufferAware, EditorComponent {
         }
 
         tryTriggerAutocomplete(explicitTab: true)
+    }
+
+    /// The result of accepting the selected completion.
+    public enum AutocompleteConfirmation: Sendable, Equatable {
+        case none, applied, submit
+    }
+
+    /// Accept the selected suggestion once. Only a slash command name requests submission.
+    open func confirmAutocomplete() -> AutocompleteConfirmation {
+        let currentLine = state.lines[safe: state.cursorLine] ?? ""
+        let beforeCursor = currentLine.prefixCharacters(state.cursorCol)
+        let submitsCommand = autocompletePrefix.hasPrefix("/")
+            && isInSlashCommandNameContext(beforeCursor)
+        guard applySelectedCompletion() else { return .none }
+        if submitsCommand { return .submit }
+        onChange?(getText())
+        return .applied
+    }
+
+    private func applySelectedCompletion() -> Bool {
+        guard isAutocompleting, let list = autocompleteList,
+              let selected = list.getSelectedItem(), let provider = autocompleteProvider else { return false }
+        pushUndoSnapshot()
+        setLastAction(nil)
+        let result = provider.applyCompletion(lines: state.lines, cursorLine: state.cursorLine,
+            cursorCol: state.cursorCol, item: selected, prefix: autocompletePrefix)
+        state.lines = result.lines
+        state.cursorLine = result.cursorLine
+        setCursorCol(result.cursorCol)
+        cancelAutocomplete()
+        return true
     }
 
     private func createAutocompleteList(items: [AutocompleteItem]) -> SelectList {

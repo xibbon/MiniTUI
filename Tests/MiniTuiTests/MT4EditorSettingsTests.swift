@@ -73,6 +73,33 @@ struct MT4EditorSettingsTests {
         #expect(submitted == ["/model"])
     }
 
+    @Test("confirmAutocomplete returns none without a selection")
+    func confirmNone() {
+        let editor = Editor(theme: defaultEditorTheme)
+        #expect(editor.confirmAutocomplete() == .none)
+    }
+
+    @Test("confirmAutocomplete applies a path once without submission")
+    func confirmPath() {
+        let editor = Editor(theme: defaultEditorTheme)
+        editor.setAutocompleteProvider(MT4FixedCompletion(prefix: "/tmp/fi", value: "/tmp/file"))
+        editor.setText("look at /tmp/fi")
+        editor.handleInput("\t")
+        #expect(editor.confirmAutocomplete() == .applied)
+        #expect(editor.getText() == "look at /tmp/file")
+        #expect(editor.confirmAutocomplete() == .none)
+    }
+
+    @Test("confirmAutocomplete returns submit for a slash command name")
+    func confirmSlashName() {
+        let editor = Editor(theme: defaultEditorTheme)
+        editor.setAutocompleteProvider(CombinedAutocompleteProvider(commands: [SlashCommand(name: "model")]))
+        editor.setText("/mo")
+        editor.handleInput("\t")
+        #expect(editor.confirmAutocomplete() == .submit)
+        #expect(editor.getText() == "/model ")
+    }
+
     @Test("keeps the selection when a cursor key leaves the query unchanged")
     func settingsCursorKeepsSelection() {
         var changes: [String] = []
@@ -92,5 +119,22 @@ struct MT4EditorSettingsTests {
         list.handleInput("\r")
         #expect(changes.count == 1)
         #expect(selected?.contains(changes[0]) == true)
+    }
+
+    @Test("names the configured select keys in the hint")
+    func configuredSelectHint() {
+        let theme = SettingsListTheme(label: { text, _ in text }, value: { text, _ in text },
+            description: { $0 }, cursor: "> ", hint: { $0 })
+        let bindings = TUIKeybindingsManager(userBindings: [
+            TUIKeybinding.selectConfirm: ["ctrl+y"], TUIKeybinding.selectCancel: ["ctrl+q"],
+        ])
+        var changes: [String] = []
+        let list = SettingsList(items: [SettingItem(id: "a", label: "A", currentValue: "off", values: ["off", "on"])],
+            maxVisible: 10, theme: theme, onChange: { _, value in changes.append(value) },
+            onCancel: {}, keybindings: bindings)
+        #expect(list.render(width: 80).joined(separator: "\n")
+            .contains("ctrl+y/space to change · ctrl+q to cancel"))
+        list.handleInput("\u{0019}")
+        #expect(changes == ["on"])
     }
 }
