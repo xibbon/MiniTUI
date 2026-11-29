@@ -6,6 +6,7 @@ private struct B1StyledCell {
     var text: String
     var foreground: [Int] = []
     var bold = false
+    var italic = false
     var dim = false
     var underline = false
 }
@@ -27,8 +28,10 @@ private func b1Cells(_ line: String) -> [B1StyledCell] {
                     case 0: state = B1StyledCell(text: "")
                     case 1: state.bold = true
                     case 2: state.dim = true
+                    case 3: state.italic = true
                     case 4: state.underline = true
                     case 22: state.bold = false; state.dim = false
+                    case 23: state.italic = false
                     case 24: state.underline = false
                     case 39: state.foreground = []
                     case 30...37, 90...97: state.foreground = [code]
@@ -46,6 +49,45 @@ private func b1Cells(_ line: String) -> [B1StyledCell] {
         }
     }
     return result
+}
+
+@MainActor
+@Test("inline styles continue after a soft break in list items")
+func markdownListSoftBreakStyles() throws {
+    defer { resetCapabilitiesCache() }
+    setCapabilities(TerminalCapabilities(images: nil, trueColor: false, hyperlinks: true))
+    let esc = "\u{1B}["
+    let theme = MarkdownTheme(
+        heading: { $0 }, link: { "\(esc)34m\($0)\(esc)39m" }, linkUrl: { $0 },
+        code: { "\(esc)35m\($0)\(esc)39m" }, codeBlock: { $0 }, codeBlockBorder: { $0 },
+        quote: { $0 }, quoteBorder: { $0 }, hr: { $0 }, listBullet: { $0 },
+        bold: { "\(esc)1m\($0)\(esc)22m" }, italic: { "\(esc)3m\($0)\(esc)23m" },
+        strikethrough: { $0 }, underline: { "\(esc)4m\($0)\(esc)24m" }
+    )
+    let cases: [(source: String, expected: [String], style: (B1StyledCell) -> Bool)] = [
+        ("**bold\ntext**", ["bold", "text"], { $0.bold }),
+        ("- **bold\n  text**", ["- bold", "  text"], { $0.bold }),
+        ("1. **bold\n   text**", ["1. bold", "   text"], { $0.bold }),
+        ("- parent\n  - **bold\n    text**", ["- parent", "  - bold", "    text"], { $0.bold }),
+        ("- *italic\n  text*", ["- italic", "  text"], { $0.italic }),
+        ("- `code`\n  `text`", ["- code", "  text"], { $0.foreground == [35] }),
+        ("- `code\n  text`", ["- code text"], { $0.foreground == [35] }),
+        ("- **bold `code`\n  text**", ["- bold code", "  text"], { $0.bold }),
+        ("- [link\n  text](https://example.com)", ["- link", "  text"], { $0.foreground == [34] && $0.underline }),
+    ]
+    for testCase in cases {
+        let lines = Markdown(testCase.source, paddingX: 0, paddingY: 0, theme: theme).render(width: 80)
+        #expect(lines.map { stripTerminalSequences($0).trimmedRight() } == testCase.expected,
+                Comment(rawValue: testCase.source))
+        for word in ["bold", "text", "italic", "code", "link"] where testCase.expected.contains(where: { $0.contains(word) }) {
+            let line = try #require(lines.first { stripTerminalSequences($0).contains(word) })
+            let cells = b1Cells(line)
+            let plain = cells.map(\.text).joined()
+            let start = try #require(plain.range(of: word)).lowerBound
+            let offset = plain.distance(from: plain.startIndex, to: start)
+            #expect(testCase.style(cells[offset]), Comment(rawValue: "\(testCase.source): \(word)"))
+        }
+    }
 }
 
 @MainActor

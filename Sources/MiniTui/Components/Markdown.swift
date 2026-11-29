@@ -875,7 +875,7 @@ public final class Markdown: Component {
                 if first.isNested {
                     lines.append(first.text)
                 } else {
-                    let parts = first.text.components(separatedBy: "\n")
+                    let parts = wrapTextWithAnsi(first.text, width: Int.max)
                     lines.append(indent + theme.listBullet(bullet) + parts[0])
                     lines.append(contentsOf: parts.dropFirst().map { continuation + $0 })
                 }
@@ -884,7 +884,7 @@ public final class Markdown: Component {
                     if line.isNested {
                         lines.append(line.text)
                     } else {
-                        lines.append(contentsOf: line.text.components(separatedBy: "\n").map { continuation + $0 })
+                        lines.append(contentsOf: wrapTextWithAnsi(line.text, width: Int.max).map { continuation + $0 })
                     }
                 }
             } else {
