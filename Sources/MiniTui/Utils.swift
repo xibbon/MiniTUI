@@ -23,6 +23,38 @@ import Synchronization
 
 private let ansiEscape = "\u{001B}"
 
+/// A failed search proves that later escapes of the same kind cannot close.
+struct AnsiScanState {
+    var csiExhausted = false
+    var stringExhausted = false
+    var visited = 0
+}
+
+func ansiCodeRange(
+    in text: String, at start: String.Index, scanState: inout AnsiScanState
+) -> Range<String.Index>? {
+    scanState.visited += 1
+    guard start < text.endIndex, text[start] == "\u{001B}" else { return nil }
+    let second = text.index(after: start)
+    guard second < text.endIndex else { return nil }
+    let introducer = text[second]
+    if introducer == "[", scanState.csiExhausted { return nil }
+    if introducer == "]" || introducer == "_" {
+        if scanState.stringExhausted { return nil }
+    }
+    let range = ansiCodeRange(in: text, at: start)
+    if let range {
+        scanState.visited += text.distance(from: start, to: range.upperBound)
+    } else if introducer == "[" || introducer == "]" || introducer == "_" {
+        scanState.visited += text.distance(from: start, to: text.endIndex)
+    }
+    if range == nil {
+        if introducer == "[" { scanState.csiExhausted = true }
+        if introducer == "]" || introducer == "_" { scanState.stringExhausted = true }
+    }
+    return range
+}
+
 private let visibleWidthCache = VisibleWidthCache(maxSize: 512)
 
 /// Expand visible tabs to 3 spaces (the fixed width used by layout) so terminal tab stops
@@ -32,8 +64,9 @@ public func normalizeTerminalOutput(_ str: String) -> String {
 
     var result = ""
     var index = str.startIndex
+    var scanState = AnsiScanState()
     while index < str.endIndex {
-        if let range = ansiCodeRange(in: str, at: index) {
+        if let range = ansiCodeRange(in: str, at: index, scanState: &scanState) {
             result += str[range]
             index = range.upperBound
             continue
@@ -90,10 +123,11 @@ public func visibleWidth(_ str: String) -> Int {
     // Styled ASCII lines use this path without a copy or grapheme scan.
     var asciiWidth = 0
     var asciiIndex = str.startIndex
+    var scanState = AnsiScanState()
     var isAscii = true
     while asciiIndex < str.endIndex {
         let character = str[asciiIndex]
-        if character == "\u{001B}", let range = ansiCodeRange(in: str, at: asciiIndex) {
+        if character == "\u{001B}", let range = ansiCodeRange(in: str, at: asciiIndex, scanState: &scanState) {
             asciiIndex = range.upperBound
             continue
         }
@@ -139,8 +173,9 @@ public func stripTerminalSequences(_ str: String) -> String {
 
     var result = ""
     var index = str.startIndex
+    var scanState = AnsiScanState()
     while index < str.endIndex {
-        if let range = ansiCodeRange(in: str, at: index) {
+        if let range = ansiCodeRange(in: str, at: index, scanState: &scanState) {
             index = range.upperBound
             continue
         }
@@ -150,7 +185,7 @@ public func stripTerminalSequences(_ str: String) -> String {
     return result
 }
 
-private func graphemeWidth(_ grapheme: Character) -> Int {
+func graphemeWidth(_ grapheme: Character) -> Int {
     let scalars = Array(grapheme.unicodeScalars)
 
     if grapheme == "\t" {
@@ -282,6 +317,16 @@ private func isWideScalar(_ value: UInt32) -> Bool {
 
 /// Wrap text to a target width while preserving ANSI escape sequences.
 public func wrapTextWithAnsi(_ text: String, width: Int) -> [String] {
+    wrapTextWithAnsiUsingBreak(text, width: width) { word, width, tracker in
+        var scanCount = 0
+        return breakLongWord(word, width: width, tracker: tracker, scanCount: &scanCount)
+    }
+}
+
+func wrapTextWithAnsiUsingBreak(
+    _ text: String, width: Int,
+    breakWord: (String, Int, AnsiCodeTracker) -> [String]
+) -> [String] {
     guard !text.isEmpty else { return [""] }
 
     let normalizedLineEndings = text
@@ -293,14 +338,17 @@ public func wrapTextWithAnsi(_ text: String, width: Int) -> [String] {
 
     for inputLine in inputLines {
         let prefix = result.isEmpty ? "" : tracker.getActiveCodes()
-        result.append(contentsOf: wrapSingleLine(prefix + inputLine, width: width, tracker: tracker))
+        result.append(contentsOf: wrapSingleLine(prefix + inputLine, width: width, tracker: tracker, breakWord: breakWord))
         updateTrackerFromText(inputLine, tracker: tracker)
     }
 
     return result.isEmpty ? [""] : result
 }
 
-private func wrapSingleLine(_ line: String, width: Int, tracker: AnsiCodeTracker) -> [String] {
+private func wrapSingleLine(
+    _ line: String, width: Int, tracker: AnsiCodeTracker,
+    breakWord: (String, Int, AnsiCodeTracker) -> [String]
+) -> [String] {
     guard !line.isEmpty else { return [""] }
 
     if visibleWidth(line) <= width {
@@ -328,7 +376,7 @@ private func wrapSingleLine(_ line: String, width: Int, tracker: AnsiCodeTracker
                 currentVisibleLength = 0
             }
 
-            let broken = breakLongWord(token, width: width, tracker: tracker)
+            let broken = breakWord(token, width, tracker)
             wrapped.append(contentsOf: broken.dropLast())
             if let last = broken.last {
                 currentLine = last
@@ -376,11 +424,12 @@ private func wrapSingleLine(_ line: String, width: Int, tracker: AnsiCodeTracker
     return trimmed.isEmpty ? [""] : trimmed
 }
 
-private func ansiCodes(in text: String) -> String {
+func ansiCodes(in text: String) -> String {
     var result = ""
     var index = text.startIndex
+    var scanState = AnsiScanState()
     while index < text.endIndex {
-        if let range = ansiCodeRange(in: text, at: index) {
+        if let range = ansiCodeRange(in: text, at: index, scanState: &scanState) {
             result += text[range]
             index = range.upperBound
         } else {
@@ -424,36 +473,41 @@ public func isPunctuationChar(_ char: Character) -> Bool {
     return char.unicodeScalars.allSatisfy { punctuationSet.contains($0) }
 }
 
-private func breakLongWord(_ word: String, width: Int, tracker: AnsiCodeTracker) -> [String] {
+private func breakLongWord(_ word: String, width: Int, tracker: AnsiCodeTracker, scanCount: inout Int) -> [String] {
     var lines: [String] = []
     var currentLine = tracker.getActiveCodes()
     var currentWidth = 0
 
     var segments: [(type: SegmentType, value: String)] = []
+    let boundaries = Array(word.indices) + [word.endIndex]
     var i = 0
-    let length = word.count
+    let length = boundaries.count - 1
+    var scanState = AnsiScanState()
 
     while i < length {
-        if let ansiResult = extractAnsiCode(word, at: i) {
-            segments.append((.ansi, ansiResult.code))
-            i += ansiResult.length
+        scanCount += 1
+        if let range = ansiCodeRange(in: word, at: boundaries[i], scanState: &scanState) {
+            segments.append((.ansi, String(word[range])))
+            i += word.distance(from: range.lowerBound, to: range.upperBound)
             continue
         }
 
         var end = i
         while end < length {
-            if extractAnsiCode(word, at: end) != nil {
+            scanCount += 1
+            if ansiCodeRange(in: word, at: boundaries[end], scanState: &scanState) != nil {
                 break
             }
             end += 1
         }
 
-        let textPortion = word.substring(from: i, length: end - i)
+        let textPortion = word[boundaries[i]..<boundaries[end]]
         for character in textPortion {
             segments.append((.grapheme, String(character)))
         }
         i = end
     }
+    scanCount += length + scanState.visited + segments.count
 
     for segment in segments {
         switch segment.type {
@@ -486,6 +540,13 @@ private func breakLongWord(_ word: String, width: Int, tracker: AnsiCodeTracker)
     }
 
     return lines.isEmpty ? [""] : lines
+}
+
+/// Count the character positions inspected while splitting one long word.
+func longWordWrapScanCount(_ word: String, width: Int) -> Int {
+    var count = 0
+    _ = breakLongWord(word, width: width, tracker: AnsiCodeTracker(), scanCount: &count)
+    return count
 }
 
 /// Apply a background formatter to a padded line.
@@ -566,14 +627,17 @@ public func truncateToWidth(_ text: String, maxWidth: Int, ellipsis: String = ".
             index += 1
         }
     } else {
-        while index < length {
-            if let ansiResult = extractAnsiCode(text, at: index) {
-                pendingAnsi += ansiResult.code
-                index += ansiResult.length
+        var cursor = text.startIndex
+        var scanState = AnsiScanState()
+        while cursor < text.endIndex {
+            if let range = ansiCodeRange(in: text, at: cursor, scanState: &scanState) {
+                pendingAnsi += text[range]
+                index += text.distance(from: range.lowerBound, to: range.upperBound)
+                cursor = range.upperBound
                 continue
             }
 
-            let character = text[text.index(at: index)]
+            let character = text[cursor]
             let width = character == "\t" ? 3 : graphemeWidth(character)
 
             if keepContiguousPrefix, keptWidth + width <= targetWidth {
@@ -594,6 +658,7 @@ public func truncateToWidth(_ text: String, maxWidth: Int, ellipsis: String = ".
                 break
             }
             index += 1
+            cursor = text.index(after: cursor)
         }
     }
 
@@ -611,7 +676,7 @@ public func truncateToWidth(_ text: String, maxWidth: Int, ellipsis: String = ".
     )
 }
 
-private func isPrintableAscii(_ text: String) -> Bool {
+func isPrintableAscii(_ text: String) -> Bool {
     for scalar in text.unicodeScalars {
         if scalar.value < 0x20 || scalar.value > 0x7E {
             return false
@@ -633,17 +698,17 @@ private func truncateFragmentToWidth(_ text: String, maxWidth: Int) -> (text: St
     var result = ""
     var width = 0
     var pendingAnsi = ""
-    var index = 0
-    let length = text.count
+    var cursor = text.startIndex
+    var scanState = AnsiScanState()
 
-    while index < length {
-        if let ansiResult = extractAnsiCode(text, at: index) {
-            pendingAnsi += ansiResult.code
-            index += ansiResult.length
+    while cursor < text.endIndex {
+        if let range = ansiCodeRange(in: text, at: cursor, scanState: &scanState) {
+            pendingAnsi += text[range]
+            cursor = range.upperBound
             continue
         }
 
-        let character = text[text.index(at: index)]
+        let character = text[cursor]
         let characterWidth = character == "\t" ? 3 : graphemeWidth(character)
         if width + characterWidth > maxWidth {
             break
@@ -654,7 +719,7 @@ private func truncateFragmentToWidth(_ text: String, maxWidth: Int) -> (text: St
         }
         result.append(character)
         width += characterWidth
-        index += 1
+        cursor = text.index(after: cursor)
     }
 
     return (result, width)
@@ -686,23 +751,25 @@ private func getActiveOsc8Close(_ prefix: String) -> String {
     guard prefix.contains("\u{001B}]8;") else { return "" }
 
     var activeTerminator: Osc8Terminator?
-    var index = 0
-    while index < prefix.count {
-        guard let ansi = extractAnsiCode(prefix, at: index) else {
-            index += 1
+    var index = prefix.startIndex
+    var scanState = AnsiScanState()
+    while index < prefix.endIndex {
+        guard let range = ansiCodeRange(in: prefix, at: index, scanState: &scanState) else {
+            index = prefix.index(after: index)
             continue
         }
+        let code = String(prefix[range])
 
-        if ansi.code.hasPrefix("\u{001B}]8;") {
-            let terminatorLength = ansi.code.hasSuffix("\u{0007}") ? 1 : 2
-            let bodyLength = ansi.code.count - 4 - terminatorLength
-            let body = ansi.code.substring(from: 4, length: max(0, bodyLength))
+        if code.hasPrefix("\u{001B}]8;") {
+            let terminatorLength = code.hasSuffix("\u{0007}") ? 1 : 2
+            let bodyLength = code.count - 4 - terminatorLength
+            let body = code.substring(from: 4, length: max(0, bodyLength))
             if let separator = body.firstIndex(of: ";") {
                 let url = body[body.index(after: separator)...]
                 activeTerminator = url.isEmpty ? nil : (terminatorLength == 1 ? .bell : .stringTerminator)
             }
         }
-        index += ansi.length
+        index = range.upperBound
     }
 
     switch activeTerminator {
@@ -728,19 +795,20 @@ public func getGraphemeCellRange(line: String, column: Int) -> GraphemeCellRange
     guard column >= 0 else { return nil }
 
     var currentColumn = 0
-    var index = 0
-    while index < line.count {
-        if let ansi = extractAnsiCode(line, at: index) {
-            index += ansi.length
+    var index = line.startIndex
+    var scanState = AnsiScanState()
+    while index < line.endIndex {
+        if let range = ansiCodeRange(in: line, at: index, scanState: &scanState) {
+            index = range.upperBound
             continue
         }
 
         var textEnd = index
-        while textEnd < line.count, extractAnsiCode(line, at: textEnd) == nil {
-            textEnd += 1
+        while textEnd < line.endIndex, ansiCodeRange(in: line, at: textEnd, scanState: &scanState) == nil {
+            textEnd = line.index(after: textEnd)
         }
 
-        let text = line.substring(from: index, length: textEnd - index)
+        let text = line[index..<textEnd]
         if text.utf8.allSatisfy({ (0x20...0x7E).contains($0) }) {
             let count = text.utf8.count
             if column >= currentColumn && column < currentColumn + count {
@@ -780,7 +848,7 @@ public func sliceByColumn(_ line: String, startCol: Int, length: Int, strict: Bo
 
 /// These scalar ranges contain no marks, joiners, variation selectors,
 /// regional indicators, Hangul jamo, emoji modifiers, or prepend characters.
-private func isStandaloneSliceScalar(_ value: UInt32) -> Bool {
+func isStandaloneSliceScalar(_ value: UInt32) -> Bool {
     if (0x20...0x7E).contains(value) { return true }
     if (0xA0...0x2FF).contains(value) { return value != 0xAD }
     if (0x2010...0x2BFF).contains(value) {
@@ -823,9 +891,10 @@ public func sliceWithWidth(
     var currentCol = 0
     var index = line.startIndex
     var pendingAnsi = ""
+    var scanState = AnsiScanState()
 
     while index < line.endIndex {
-        if let range = ansiCodeRange(in: line, at: index) {
+        if let range = ansiCodeRange(in: line, at: index, scanState: &scanState) {
             let code = line[range]
             if currentCol >= startCol && currentCol < endCol {
                 // Keep codes before the range ahead of codes at the boundary.
@@ -840,7 +909,7 @@ public func sliceWithWidth(
         }
 
         var textEnd = index
-        while textEnd < line.endIndex && ansiCodeRange(in: line, at: textEnd) == nil {
+        while textEnd < line.endIndex && ansiCodeRange(in: line, at: textEnd, scanState: &scanState) == nil {
             textEnd = line.index(after: textEnd)
         }
 
@@ -925,35 +994,36 @@ public func extractSegments(
     var after = ""
     var afterWidth = 0
     var currentCol = 0
-    var i = 0
+    var index = line.startIndex
     var pendingAnsiBefore = ""
     var afterStarted = false
     let afterEnd = afterStart + afterLen
-    let lineLength = line.count
+    var scanState = AnsiScanState()
 
     let pooledStyleTracker = AnsiCodeTracker()
     pooledStyleTracker.clear()
 
-    while i < lineLength {
-        if let ansi = extractAnsiCode(line, at: i) {
-            pooledStyleTracker.process(ansi.code)
+    while index < line.endIndex {
+        if let range = ansiCodeRange(in: line, at: index, scanState: &scanState) {
+            let code = String(line[range])
+            pooledStyleTracker.process(code)
             if currentCol < beforeEnd {
-                pendingAnsiBefore += ansi.code
+                pendingAnsiBefore += code
             } else if currentCol >= afterStart && currentCol < afterEnd
-                && (afterStarted || ansi.code.hasPrefix("\u{1b}_")) {
+                && (afterStarted || code.hasPrefix("\u{1b}_")) {
                 // Keep APC markers at the start of the retained suffix.
-                after += ansi.code
+                after += code
             }
-            i += ansi.length
+            index = range.upperBound
             continue
         }
 
-        var textEnd = i
-        while textEnd < lineLength && extractAnsiCode(line, at: textEnd) == nil {
-            textEnd += 1
+        var textEnd = index
+        while textEnd < line.endIndex && ansiCodeRange(in: line, at: textEnd, scanState: &scanState) == nil {
+            textEnd = line.index(after: textEnd)
         }
 
-        let textPortion = line.substring(from: i, length: textEnd - i)
+        let textPortion = line[index..<textEnd]
         for grapheme in textPortion {
             let w = visibleWidth(String(grapheme))
 
@@ -981,7 +1051,7 @@ public func extractSegments(
             if done { break }
         }
 
-        i = textEnd
+        index = textEnd
         let done = afterLen <= 0 ? currentCol >= beforeEnd : currentCol >= afterEnd
         if done { break }
     }
@@ -994,7 +1064,7 @@ private enum SegmentType {
     case grapheme
 }
 
-private func trimTrailingSpaces(_ text: String) -> String {
+func trimTrailingSpaces(_ text: String) -> String {
     guard !text.isEmpty else { return text }
     var result = text
     while result.last == " " {
@@ -1012,7 +1082,7 @@ public func extractAnsiCode(_ text: String, at index: Int) -> (code: String, len
 }
 
 /// Scan from a native index so a caller can advance through long strings in linear time.
-private func ansiCodeRange(in text: String, at start: String.Index) -> Range<String.Index>? {
+func ansiCodeRange(in text: String, at start: String.Index) -> Range<String.Index>? {
     guard start < text.endIndex, text[start] == "\u{001B}" else { return nil }
     let second = text.index(after: start)
     guard second < text.endIndex else { return nil }
@@ -1051,10 +1121,11 @@ public func getActiveBackgroundAnsi(_ text: String) -> String {
     return tracker.activeBackgroundCode
 }
 
-private func updateTrackerFromText(_ text: String, tracker: AnsiCodeTracker) {
+func updateTrackerFromText(_ text: String, tracker: AnsiCodeTracker) {
     var index = text.startIndex
+    var scanState = AnsiScanState()
     while index < text.endIndex {
-        if let range = ansiCodeRange(in: text, at: index) {
+        if let range = ansiCodeRange(in: text, at: index, scanState: &scanState) {
             tracker.process(String(text[range]))
             index = range.upperBound
         } else {
@@ -1063,15 +1134,16 @@ private func updateTrackerFromText(_ text: String, tracker: AnsiCodeTracker) {
     }
 }
 
-private func splitIntoTokensWithAnsi(_ text: String) -> [String] {
+func splitIntoTokensWithAnsi(_ text: String) -> [String] {
     var tokens: [String] = []
     var current = ""
     var pendingAnsi = ""
     var inWhitespace = false
 
     var index = text.startIndex
+    var scanState = AnsiScanState()
     while index < text.endIndex {
-        if let range = ansiCodeRange(in: text, at: index) {
+        if let range = ansiCodeRange(in: text, at: index, scanState: &scanState) {
             pendingAnsi += text[range]
             index = range.upperBound
             continue
@@ -1106,7 +1178,7 @@ private func splitIntoTokensWithAnsi(_ text: String) -> [String] {
     return tokens
 }
 
-private final class AnsiCodeTracker {
+final class AnsiCodeTracker {
     private var bold = false
     private var dim = false
     private var italic = false

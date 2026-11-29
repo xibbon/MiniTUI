@@ -388,17 +388,19 @@ func compositeLayoutLine(
 
 /// Remove leading OSC 133 prompt-zone markers while preserving visible text.
 public func stripLeadingOSC133Zones(_ line: String) -> String {
-    var result = line
-    while let ansi = extractAnsiCode(result, at: 0) {
+    var index = line.startIndex
+    var scanState = AnsiScanState()
+    while let range = ansiCodeRange(in: line, at: index, scanState: &scanState) {
+        let code = line[range]
         let bellPrefix = "\u{001B}]133;"
-        guard ansi.code.hasPrefix(bellPrefix) else { break }
-        let body = ansi.code.dropFirst(bellPrefix.count)
+        guard code.hasPrefix(bellPrefix) else { break }
+        let body = code.dropFirst(bellPrefix.count)
         guard let zone = body.first, zone == "A" || zone == "B" || zone == "C" else { break }
         let suffix = body.dropFirst()
         guard suffix == "\u{0007}" || suffix == "\u{001B}\\" else { break }
-        result.removeFirst(ansi.length)
+        index = range.upperBound
     }
-    return result
+    return String(line[index...])
 }
 
 /// Return true when a line starts an OSC 133 semantic prompt zone.
@@ -427,10 +429,11 @@ private func replaceScrollbarCell(
     let after = sliceByColumn(line, startCol: end, length: max(0, totalWidth - end), strict: true)
 
     var targetPrefix = ""
-    var targetIndex = 0
-    while targetIndex < target.count, let ansi = extractAnsiCode(target, at: targetIndex) {
-        targetPrefix += ansi.code
-        targetIndex += ansi.length
+    var targetIndex = target.startIndex
+    var scanState = AnsiScanState()
+    while let range = ansiCodeRange(in: target, at: targetIndex, scanState: &scanState) {
+        targetPrefix += target[range]
+        targetIndex = range.upperBound
     }
     let beforePadding = String(repeating: " ", count: max(0, start - visibleWidth(before)))
     let cellPaddingBefore = String(repeating: " ", count: max(0, column - start))

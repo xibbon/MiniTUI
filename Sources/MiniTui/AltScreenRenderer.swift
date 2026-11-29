@@ -972,15 +972,16 @@ public final class AltScreenRenderer: TuiRenderer, TuiLayoutRenderer, TuiInputRe
     private func applySearchTextHighlight(_ text: String, current: Bool) -> String {
         let style = current ? options.searchCurrentMatchStyle : options.searchMatchStyle
         var result = "", plain = ""
-        var index = 0
-        while index < text.count {
-            if let ansi = extractAnsiCode(text, at: index) {
+        var index = text.startIndex
+        var scanState = AnsiScanState()
+        while index < text.endIndex {
+            if let range = ansiCodeRange(in: text, at: index, scanState: &scanState) {
                 if !plain.isEmpty { result += style(plain); plain = "" }
-                result += ansi.code
-                index += ansi.length
+                result += text[range]
+                index = range.upperBound
             } else {
-                plain.append(text[text.index(text.startIndex, offsetBy: index)])
-                index += 1
+                plain.append(text[index])
+                index = text.index(after: index)
             }
         }
         if !plain.isEmpty { result += style(plain) }
@@ -1558,28 +1559,30 @@ public final class AltScreenRenderer: TuiRenderer, TuiLayoutRenderer, TuiInputRe
     private func osc8URL(in line: String, at targetColumn: Int) -> String? {
         var activeURL: String?
         var column = 0
-        var index = 0
-        while index < line.count {
-            if let ansi = extractAnsiCode(line, at: index) {
-                if ansi.code.hasPrefix("\u{001B}]8;") {
-                    let terminatorLength = ansi.code.hasSuffix("\u{0007}") ? 1 : 2
-                    let bodyLength = max(0, ansi.code.count - 4 - terminatorLength)
-                    let body = ansi.code.substring(from: 4, length: bodyLength)
+        var index = line.startIndex
+        var scanState = AnsiScanState()
+        while index < line.endIndex {
+            if let range = ansiCodeRange(in: line, at: index, scanState: &scanState) {
+                let code = String(line[range])
+                if code.hasPrefix("\u{001B}]8;") {
+                    let terminatorLength = code.hasSuffix("\u{0007}") ? 1 : 2
+                    let bodyLength = max(0, code.count - 4 - terminatorLength)
+                    let body = code.substring(from: 4, length: bodyLength)
                     if let separator = body.firstIndex(of: ";") {
                         let url = String(body[body.index(after: separator)...])
                         activeURL = url.isEmpty ? nil : url
                     }
                 }
-                index += ansi.length
+                index = range.upperBound
                 continue
             }
-            let character = line[line.index(line.startIndex, offsetBy: index)]
+            let character = line[index]
             let width = visibleWidth(String(character))
             if width > 0, targetColumn >= column, targetColumn < column + width {
                 return activeURL
             }
             column += width
-            index += 1
+            index = line.index(after: index)
         }
         return nil
     }
@@ -1671,15 +1674,17 @@ public final class AltScreenRenderer: TuiRenderer, TuiLayoutRenderer, TuiInputRe
 
     private func highlighted(_ text: String) -> String {
         var result = "\u{001B}[7m"
-        var index = 0
-        while index < text.count {
-            if let ansi = extractAnsiCode(text, at: index) {
-                result += ansi.code
-                if ansi.code.hasSuffix("m") { result += "\u{001B}[7m" }
-                index += ansi.length
+        var index = text.startIndex
+        var scanState = AnsiScanState()
+        while index < text.endIndex {
+            if let range = ansiCodeRange(in: text, at: index, scanState: &scanState) {
+                let code = String(text[range])
+                result += code
+                if code.hasSuffix("m") { result += "\u{001B}[7m" }
+                index = range.upperBound
             } else {
-                result.append(text[text.index(text.startIndex, offsetBy: index)])
-                index += 1
+                result.append(text[index])
+                index = text.index(after: index)
             }
         }
         return result + "\u{001B}[27m"

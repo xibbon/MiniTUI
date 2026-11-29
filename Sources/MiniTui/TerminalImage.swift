@@ -590,12 +590,14 @@ public func encodeKitty(
 
     var chunks: [String] = []
     var offset = 0
+    var cursor = base64Data.startIndex
     var isFirst = true
     let count = base64Data.count
 
     while offset < count {
         let end = min(offset + chunkSize, count)
-        let chunk = base64Data.substring(from: offset, length: end - offset)
+        let next = base64Data.index(cursor, offsetBy: end - offset)
+        let chunk = String(base64Data[cursor..<next])
         let isLast = end >= count
 
         if isFirst {
@@ -608,6 +610,7 @@ public func encodeKitty(
         }
 
         offset += chunkSize
+        cursor = next
     }
 
     return chunks.joined()

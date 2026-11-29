@@ -153,6 +153,8 @@ public final class Markdown: Component {
     private let options: MarkdownOptions
     private var defaultStylePrefix: String?
     private var sourceText = ""
+    private var sourceTextLines: [Substring] = []
+    private var sourceLineByteIndices: [[String.Index]] = []
     private var cjkParserPadding: String?
 
     private var cachedText: String?
@@ -246,6 +248,8 @@ public final class Markdown: Component {
         let parserInput = MarkdownCJKParserInput(normalizedText)
         rawDisplayMath = wideMathBlocks
         sourceText = parserInput.source
+        sourceTextLines = sourceText.split(separator: "\n", omittingEmptySubsequences: false)
+        sourceLineByteIndices = sourceTextLines.map { Array($0.utf8.indices) + [$0.endIndex] }
         cjkParserPadding = parserInput.padding
         let document = MarkdownDocumentCache.shared.document(for: parserInput.source).document
         let blocks = Array(document.children)
@@ -767,19 +771,19 @@ public final class Markdown: Component {
             return nil
         }
 
-        let lines = sourceText.split(separator: "\n", omittingEmptySubsequences: false)
         let lineIndex = range.lowerBound.line - 1
-        guard lines.indices.contains(lineIndex) else { return nil }
-        let line = lines[lineIndex]
+        guard sourceTextLines.indices.contains(lineIndex) else { return nil }
+        let line = sourceTextLines[lineIndex]
+        let byteIndices = sourceLineByteIndices[lineIndex]
         let startOffset = range.lowerBound.column - 1
         let endOffset = range.upperBound.column - 1
         guard startOffset >= 0, endOffset >= startOffset,
-              startOffset <= line.utf8.count, endOffset <= line.utf8.count else {
+              startOffset < byteIndices.count, endOffset < byteIndices.count else {
             return nil
         }
 
-        let start = line.utf8.index(line.utf8.startIndex, offsetBy: startOffset)
-        let end = line.utf8.index(line.utf8.startIndex, offsetBy: endOffset)
+        let start = byteIndices[startOffset]
+        let end = byteIndices[endOffset]
         guard let stringStart = String.Index(start, within: line),
               let stringEnd = String.Index(end, within: line) else {
             return nil
@@ -793,7 +797,7 @@ public final class Markdown: Component {
         // Keep it when it escapes Markdown punctuation instead of treating a literal backslash
         // from an earlier text node as part of this node.
         if startOffset > 0 {
-            let before = line.utf8.index(line.utf8.startIndex, offsetBy: startOffset - 1)
+            let before = byteIndices[startOffset - 1]
             if line.utf8[before] == 0x5C, let first = source.first, isMarkdownEscapable(first) {
                 return "\\" + source
             }
