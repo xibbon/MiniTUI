@@ -141,7 +141,7 @@ private func walkDirectoryWithFd(
     ]
     if let maxDepth { args += ["--max-depth", String(maxDepth)] }
     if !query.isEmpty {
-        args.append(escapeFdRegex(query))
+        args += ["--", escapeFdRegex(query)]
     }
 
     let process = Process()
@@ -172,7 +172,12 @@ private func walkDirectoryWithFd(
 
     let lines = output.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
     return lines.compactMap { line in
-        let normalized = line.hasSuffix("/") ? String(line.dropLast()) : line
+        // fd prefixes a path that starts with "-" with "./" (autocomplete.ts:229 at v1.8.0). The tag's
+        // `toDisplayPath` also turns "\" into "/": a Windows separator rule. On Apple platforms "\" is
+        // an ordinary file name character, so it is kept (Porting-Guide §1, accepted divergence).
+        var path = line
+        if path.hasPrefix("./") { path.removeFirst(2) }
+        let normalized = path.hasSuffix("/") ? String(path.dropLast()) : path
         if normalized == ".git" || normalized.hasPrefix(".git/") || normalized.contains("/.git/") {
             return nil
         }
@@ -180,8 +185,8 @@ private func walkDirectoryWithFd(
         let fullPath = joinPath(baseDir, normalized)
         let isDirectory = FileManager.default.fileExists(atPath: fullPath, isDirectory: &isDirFlag)
             ? isDirFlag.boolValue
-            : line.hasSuffix("/")
-        return (path: line, isDirectory: isDirectory)
+            : path.hasSuffix("/")
+        return (path: path, isDirectory: isDirectory)
     }
 }
 

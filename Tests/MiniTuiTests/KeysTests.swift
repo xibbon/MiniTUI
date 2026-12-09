@@ -9,6 +9,46 @@ func ctrlJIsDefaultNewlineBinding() {
     #expect(keybindings.matches("\u{001B}[106;5u", TUIKeybinding.inputNewLine))
 }
 
+@Test("should reject DEL (Shift+Backspace) and C1 control codepoints")
+func rejectsEncodedControlCodepoints() {
+    for codepoint in [0, 31, 127, 128, 159] {
+        #expect(decodeKittyPrintable("\u{1B}[\(codepoint)u") == nil)
+        #expect(decodeKittyPrintable("\u{1B}[\(codepoint);2u") == nil)
+        #expect(decodePrintableKey("\u{1B}[\(codepoint);2u") == nil)
+        #expect(decodePrintableKey("\u{1B}[27;2;\(codepoint)~") == nil)
+    }
+    for (codepoint, text) in [(32, " "), (126, "~"), (160, "\u{a0}")] {
+        #expect(decodePrintableKey("\u{1B}[\(codepoint)u") == text)
+        #expect(decodePrintableKey("\u{1B}[27;1;\(codepoint)~") == text)
+    }
+}
+
+@Test("Decode text with Shift, Caps Lock, or Num Lock")
+func printableKeyModifiers() {
+    for lockBits in [0, 64, 128, 192] {
+        #expect(decodePrintableKey("\u{1B}[97:65;\(1 + lockBits)u") == "a")
+        #expect(decodePrintableKey("\u{1B}[97:65;\(2 + lockBits):2u") == "A")
+        #expect(decodePrintableKey("\u{1B}[27;\(1 + lockBits);97~") == "a")
+        #expect(decodePrintableKey("\u{1B}[27;\(2 + lockBits);65~") == "A")
+    }
+    for modifier in [3, 5, 9, 17, 33, 257] {
+        #expect(decodePrintableKey("\u{1B}[97;\(modifier)u") == nil)
+        #expect(decodePrintableKey("\u{1B}[27;\(modifier);97~") == nil)
+    }
+}
+
+@Test("Decode keypad text and reject Kitty function keys")
+func printableKeypadText() {
+    #expect(decodePrintableKey("\u{1B}[57399u") == "0")
+    #expect(decodePrintableKey("\u{1B}[57413u") == "+")
+    for codepoint in [57344, 57376, 57414, 57417, 63743] {
+        #expect(decodePrintableKey("\u{1B}[\(codepoint)u") == nil)
+    }
+    #expect(decodePrintableKey("\u{1B}[27;1;57344~") == "\u{E000}")
+    #expect(decodePrintableKey("\u{1B}[1114112u") == nil)
+    #expect(decodePrintableKey("x") == nil)
+}
+
 // MARK: - matchesKey Tests
 
 @Suite("matchesKey", .serialized)

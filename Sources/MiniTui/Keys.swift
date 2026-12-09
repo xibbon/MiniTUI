@@ -410,6 +410,7 @@ public func isKeyRepeat(_ data: String) -> Bool {
 
 /// Valid Kitty modifier bits: shift(1), alt(2), ctrl(4), super(8), hyper(16), meta(32), capslock(64), numlock(128).
 private let validKittyModifierMask = 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128
+private let kittyCSIUPattern = #"^\x1B\[([0-9]+)(?::([0-9]*))?(?::([0-9]+))?(?:;([0-9]+))?(?::([0-9]+))?u$"#
 
 private func parseKittySequence(_ data: String) -> ParsedKittySequence? {
     // CSI u format with alternate keys (flag 4):
@@ -420,7 +421,7 @@ private func parseKittySequence(_ data: String) -> ParsedKittySequence? {
     // \x1b[<codepoint>:<shifted>:<base>;<mod>u
     // \x1b[<codepoint>::<base>;<mod>u (no shifted key, only base)
     // \x1b[<codepoint>::<base>;<mod>:<event>u
-    if let match = matchRegex("^\\x1B\\[(\\d+)(?::(\\d*))?(?::(\\d+))?(?:;(\\d+))?(?::(\\d+))?u$", in: data) {
+    if let match = matchRegex(kittyCSIUPattern, in: data) {
         let codepoint = Int(match[1]) ?? 0
         // Validate codepoint is in a valid Unicode range (BMP or supplementary planes, excluding surrogates)
         if codepoint > 0x10FFFF || (codepoint >= 0xD800 && codepoint <= 0xDFFF) {
@@ -561,9 +562,8 @@ private struct ParsedModifyOtherKeysSequence {
 }
 
 private func parseModifyOtherKeysSequence(_ data: String) -> ParsedModifyOtherKeysSequence? {
-    guard let match = matchRegex("^\\x1B\\[27;(\\d+);(\\d+)~$", in: data) else { return nil }
-    let modValue = Int(match[1]) ?? 1
-    let codepoint = Int(match[2]) ?? 0
+    guard let match = matchRegex(#"^\x1B\[27;([0-9]+);([0-9]+)~$"#, in: data),
+          let modValue = Int(match[1]), let codepoint = Int(match[2]) else { return nil }
     return ParsedModifyOtherKeysSequence(codepoint: codepoint, modifier: modValue - 1)
 }
 
@@ -1171,17 +1171,33 @@ public func parseKey(_ data: String) -> KeyId? {
     return nil
 }
 
-/// Decode printable terminal key sequences into their literal text form.
+private let printableModifierMask = Modifiers.shift | lockMask
+
+private func printableText(_ codepoint: Int) -> String? {
+    guard codepoint >= 32, !(127...159).contains(codepoint),
+          let scalar = UnicodeScalar(codepoint) else { return nil }
+    return String(scalar)
+}
+
+func decodeKittyPrintable(_ data: String) -> String? {
+    guard let match = matchRegex(kittyCSIUPattern, in: data),
+          let modValue = Int(match[4].isEmpty ? "1" : match[4]) else { return nil }
+    let modifier = modValue - 1
+    guard modifier & ~printableModifierMask == 0 else { return nil }
+    let useShifted = modifier & Modifiers.shift != 0 && !match[2].isEmpty
+    guard let codepoint = Int(useShifted ? match[2] : match[1]) else { return nil }
+    let normalized = normalizeKittyFunctionalCodepoint(codepoint)
+    // Kitty reserves U+E000 through U+F8FF for function keys.
+    guard !(0xE000...0xF8FF).contains(normalized) else { return nil }
+    return printableText(normalized)
+}
+
+/// Decode printable Kitty CSI-u or xterm modifyOtherKeys input.
 public func decodePrintableKey(_ data: String) -> String? {
-    if let modifyOtherKeys = parseModifyOtherKeysSequence(data),
-       modifyOtherKeys.modifier == Modifiers.shift,
-       let scalar = UnicodeScalar(modifyOtherKeys.codepoint),
-       scalar.value >= 32,
-       scalar.value != UInt32(Codepoints.enter),
-       scalar.value != UInt32(Codepoints.tab) {
-        return String(scalar)
-    }
-    return nil
+    if data.hasSuffix("u") { return decodeKittyPrintable(data) }
+    guard data.hasSuffix("~"), let parsed = parseModifyOtherKeysSequence(data),
+          parsed.modifier & ~printableModifierMask == 0 else { return nil }
+    return printableText(parsed.codepoint)
 }
 
 private func matchRegex(_ pattern: String, in text: String) -> [String]? {

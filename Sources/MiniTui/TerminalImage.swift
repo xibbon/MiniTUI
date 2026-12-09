@@ -438,23 +438,25 @@ private func detectCapabilitiesFromEnvironment(_ env: [String: String], tmuxForw
     let term = env["TERM"]?.lowercased() ?? ""
     let colorTerm = env["COLORTERM"]?.lowercased() ?? ""
 
-    // tmux/screen swallow OSC 8 sequences silently. Force hyperlinks off even when the outer
-    // terminal would otherwise support them.
-    let isMultiplexed = term.hasPrefix("screen") || term.hasPrefix("tmux") ||
-        env["TMUX"] != nil || env["STY"] != nil
+    let hasTrueColorHint = colorTerm == "truecolor" || colorTerm == "24bit" || term.hasSuffix("-direct")
+    if env["TMUX"]?.isEmpty == false || term.hasPrefix("tmux") {
+        return TerminalCapabilities(images: nil, trueColor: hasTrueColorHint, hyperlinks: tmuxForwardsHyperlink())
+    }
+    if term.hasPrefix("screen") {
+        return TerminalCapabilities(images: nil, trueColor: term.hasSuffix("-direct"), hyperlinks: false)
+    }
 
-    let hyperlinks = !isMultiplexed || tmuxForwardsHyperlink()
+    let hasScreenSession = env["STY"] != nil
+    let hyperlinks = !hasScreenSession || tmuxForwardsHyperlink()
 
     if termProgram == "herdr" {
-        let trueColor = colorTerm == "truecolor" || colorTerm == "24bit" || term.hasSuffix("-direct")
-        return TerminalCapabilities(images: isMultiplexed ? nil : .kitty, trueColor: trueColor, hyperlinks: hyperlinks)
+        return TerminalCapabilities(images: hasScreenSession ? nil : .kitty, trueColor: hasTrueColorHint, hyperlinks: hyperlinks)
     }
 
     if termProgram == "rex" {
         // Keep multiplexer limits before Rex's own terminal capabilities.
-        if isMultiplexed {
-            let trueColor = colorTerm == "truecolor" || colorTerm == "24bit" || term.hasSuffix("-direct")
-            return TerminalCapabilities(images: nil, trueColor: trueColor, hyperlinks: hyperlinks)
+        if hasScreenSession {
+            return TerminalCapabilities(images: nil, trueColor: hasTrueColorHint, hyperlinks: hyperlinks)
         }
         return TerminalCapabilities(images: .kitty, trueColor: true, hyperlinks: true)
     }
@@ -492,9 +494,8 @@ private func detectCapabilitiesFromEnvironment(_ env: [String: String], tmuxForw
         return TerminalCapabilities(images: nil, trueColor: true, hyperlinks: hyperlinks)
     }
 
-    let trueColor = colorTerm == "truecolor" || colorTerm == "24bit" || term.hasSuffix("-direct")
     // Unknown terminal: don't claim OSC 8 support to avoid silent link drops.
-    return TerminalCapabilities(images: nil, trueColor: trueColor, hyperlinks: false)
+    return TerminalCapabilities(images: nil, trueColor: hasTrueColorHint, hyperlinks: false)
 }
 
 /// v0.67.6: test override for terminal capabilities. Pass `nil` to reset to detection.

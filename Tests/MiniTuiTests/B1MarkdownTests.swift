@@ -52,6 +52,74 @@ private func b1Cells(_ line: String) -> [B1StyledCell] {
 }
 
 @MainActor
+@Test("should keep the quote color after list bullets inside blockquotes")
+func markdownQuotedListColors() throws {
+    let theme = MarkdownTheme(
+        heading: { $0 }, link: { $0 }, linkUrl: { $0 }, code: { $0 },
+        codeBlock: { $0 }, codeBlockBorder: { $0 },
+        quote: { "\u{1b}[38;2;18;52;86m\($0)\u{1b}[39m" }, quoteBorder: { $0 },
+        hr: { $0 }, listBullet: { "\u{1b}[38;2;129;162;190m\($0)\u{1b}[39m" },
+        bold: { $0 }, italic: { $0 }, strikethrough: { $0 }, underline: { $0 }
+    )
+    let source = "> - alpha beta gamma delta epsilon\n> 1. one two\n>    - nested"
+    let markdown = Markdown(source, paddingX: 0, paddingY: 0, theme: theme)
+    for width in [30, 21] {
+        let rows = markdown.render(width: width).map(b1Cells)
+        let plain = rows.map { $0.map(\.text).joined() }
+        for word in ["alpha", "delta", "one", "nested"] {
+            let row = try #require(plain.firstIndex { $0.contains(word) })
+            let start = try #require(plain[row].range(of: word)).lowerBound
+            let column = plain[row].distance(from: plain[row].startIndex, to: start)
+            #expect(rows[row][column].foreground == [38, 2, 18, 52, 86], "\(word) at width \(width)")
+        }
+        if width == 21 {
+            #expect(!plain.contains { $0.contains("alpha") && $0.contains("delta") })
+        }
+        let bullets = rows.flatMap { $0 }.filter { $0.text == "-" || $0.text == "1" }
+        #expect(bullets.count == 3)
+        #expect(bullets.allSatisfy { $0.foreground == [38, 2, 129, 162, 190] })
+    }
+}
+
+@MainActor
+@Test("should not apply the default message color to HTML and LaTeX blocks inside blockquotes")
+func markdownQuotedBlockStyles() throws {
+    let source = "> <div>html</div>\n\n> $$\n> latex\n> $$\n\n<div>outside</div>\n\n$$\nmath\n$$"
+    let style = DefaultTextStyle(color: { "\u{1b}[35m\($0)\u{1b}[39m" })
+    let markdown = Markdown(source, paddingX: 0, paddingY: 0, theme: defaultMarkdownTheme,
+                            defaultTextStyle: style, options: MarkdownOptions(renderLatex: false))
+    let lines = markdown.render(width: 80)
+    for word in ["html", "latex"] {
+        let line = try #require(lines.first { $0.contains(word) })
+        #expect(line.contains("\u{1b}[3m"))
+        #expect(!line.contains("\u{1b}[35m"))
+    }
+    for word in ["outside", "math"] {
+        let line = try #require(lines.first { $0.contains(word) })
+        #expect(line.contains("\u{1b}[35m"))
+    }
+}
+
+@MainActor
+@Test("a quoted list keeps the style of raw display math and HTML")
+func markdownQuotedListBlockStyles() throws {
+    let source = "> - $$abcdefghijklmnopqrstuv$$\n> - <div>html</div>\n> - $$x^2$$"
+    let style = DefaultTextStyle(color: { "\u{1b}[35m\($0)\u{1b}[39m" })
+    let markdown = Markdown(source, paddingX: 0, paddingY: 0, theme: defaultMarkdownTheme,
+                            defaultTextStyle: style, options: MarkdownOptions(renderLatex: true))
+    let lines = markdown.render(width: 19)
+    let plain = lines.map { stripAnsiCodes($0).trimmedRight() }
+    #expect(plain.contains { $0.contains("$$abc") })
+    #expect(plain.contains { $0.contains("uv$$") })
+    #expect(plain.contains { $0.contains("html") })
+    #expect(plain.contains { $0.contains("x²") })
+    for line in lines where stripAnsiCodes(line).contains("│") {
+        #expect(line.contains("\u{1b}[3m"))
+        #expect(!line.contains("\u{1b}[35m"))
+    }
+}
+
+@MainActor
 @Test("inline styles continue after a soft break in list items")
 func markdownListSoftBreakStyles() throws {
     defer { resetCapabilitiesCache() }

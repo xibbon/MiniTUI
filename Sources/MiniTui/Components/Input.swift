@@ -14,14 +14,17 @@ public final class Input: SystemCursorAware, KillBufferAware, Focusable {
     private enum LastAction {
         case kill
         case yank
+        case typingWord
     }
 
     private let options: InputOptions
+    private let killBuffer: KillBuffer
     private var renderedStartColumn = 0
     public var focused = false
     private var value: String = ""
     private var cursor: Int = 0
     private var lastAction: LastAction?
+    private var undoStack: [(value: String, cursor: Int)] = []
     /// Called when the user submits with Enter.
     public var onSubmit: ((String) -> Void)?
     /// Called when the user cancels with Escape or Ctrl+C.
@@ -35,17 +38,28 @@ public final class Input: SystemCursorAware, KillBufferAware, Focusable {
     private var isInPaste = false
 
     /// Create an empty input.
-    public init(options: InputOptions = InputOptions()) { self.options = options }
+    public convenience init(options: InputOptions = InputOptions()) {
+        self.init(options: options, killBuffer: .shared)
+    }
+
+    init(options: InputOptions = InputOptions(), killBuffer: KillBuffer) {
+        self.options = options
+        self.killBuffer = killBuffer
+    }
 
     /// Return the current input value.
     public func getValue() -> String {
         return value
     }
 
-    /// Set the current input value.
+    /// Replace the value and put the cursor at the end. Undo restores the previous edit.
     public func setValue(_ value: String) {
+        setLastAction(nil)
+        if !self.value.utf8.elementsEqual(value.utf8) {
+            pushUndoSnapshot()
+        }
         self.value = value
-        cursor = min(cursor, value.count)
+        cursor = value.count
     }
 
     /// Handle raw terminal input when focused.
@@ -96,15 +110,25 @@ public final class Input: SystemCursorAware, KillBufferAware, Focusable {
             return
         }
 
+        if kb.matches(input, TUIKeybinding.editorUndo) {
+            if let snapshot = undoStack.popLast() {
+                value = snapshot.value
+                cursor = snapshot.cursor
+                setLastAction(nil)
+            }
+            return
+        }
+
         if kb.matches(input, TUIKeybinding.inputSubmit) || input == "\n" {
             setLastAction(nil)
             onSubmit?(value)
             return
         }
 
-        if kb.matches(input, TUIKeybinding.editorDeleteCharBackward) || matchesKey(input, Key.shift("backspace")) {
+        if kb.matches(input, TUIKeybinding.editorDeleteCharBackward) {
             setLastAction(nil)
             if cursor > 0 {
+                pushUndoSnapshot()
                 let before = value.prefixCharacters(cursor - 1)
                 let after = value.substring(from: cursor, length: value.count - cursor)
                 value = before + after
@@ -113,9 +137,10 @@ public final class Input: SystemCursorAware, KillBufferAware, Focusable {
             return
         }
 
-        if kb.matches(input, TUIKeybinding.editorDeleteCharForward) || matchesKey(input, Key.shift("delete")) {
+        if kb.matches(input, TUIKeybinding.editorDeleteCharForward) {
             setLastAction(nil)
             if cursor < value.count {
+                pushUndoSnapshot()
                 let before = value.prefixCharacters(cursor)
                 let after = value.substring(from: cursor + 1, length: value.count - cursor - 1)
                 value = before + after
@@ -193,16 +218,17 @@ public final class Input: SystemCursorAware, KillBufferAware, Focusable {
             return
         }
 
+        if let printable = decodePrintableKey(input) {
+            insertTypedText(printable)
+            return
+        }
+
         let hasControlChars = input.unicodeScalars.contains { scalar in
             let value = scalar.value
             return value < 32 || value == 0x7F || (0x80...0x9F).contains(value)
         }
         if !hasControlChars {
-            setLastAction(nil)
-            let before = value.prefixCharacters(cursor)
-            let after = value.substring(from: cursor, length: value.count - cursor)
-            value = before + input + after
-            cursor += input.count
+            insertTypedText(input)
         }
     }
 
@@ -353,7 +379,28 @@ public final class Input: SystemCursorAware, KillBufferAware, Focusable {
         }
     }
 
+    private func pushUndoSnapshot() {
+        undoStack.append((value, cursor))
+    }
+
+    private func insertTypedText(_ text: String) {
+        guard !text.isEmpty else { return }
+        if lastAction != .typingWord || text.unicodeScalars.contains(where: { $0.properties.isWhitespace || $0 == "\u{FEFF}" }) {
+            pushUndoSnapshot()
+        }
+        setLastAction(.typingWord)
+        insertAtCursor(text)
+    }
+
+    private func insertAtCursor(_ text: String) {
+        let prefix = value.prefixCharacters(cursor) + text
+        let suffix = value.substring(from: cursor, length: value.count - cursor)
+        value = prefix + suffix
+        cursor = prefix.count
+    }
+
     private func handlePaste(_ pastedText: String) {
+        pushUndoSnapshot()
         setLastAction(nil)
         let cleanText = pastedText
             .replacingOccurrences(of: "\t", with: "    ")
@@ -361,17 +408,15 @@ public final class Input: SystemCursorAware, KillBufferAware, Focusable {
             .replacingOccurrences(of: "\r", with: "")
             .replacingOccurrences(of: "\n", with: "")
 
-        let before = value.prefixCharacters(cursor)
-        let after = value.substring(from: cursor, length: value.count - cursor)
-        value = before + cleanText + after
-        cursor += cleanText.count
+        insertAtCursor(cleanText)
     }
 
     private func killToStartOfLine() {
         guard cursor > 0 else { return }
+        pushUndoSnapshot()
         let deleted = value.prefixCharacters(cursor)
         let remaining = value.substring(from: cursor, length: value.count - cursor)
-        KillBuffer.shared.registerKill(deleted, append: true, prepend: true)
+        killBuffer.registerKill(deleted, append: true, prepend: true)
         value = remaining
         cursor = 0
         setLastAction(.kill)
@@ -379,27 +424,27 @@ public final class Input: SystemCursorAware, KillBufferAware, Focusable {
 
     private func killToEndOfLine() {
         guard cursor < value.count else { return }
+        pushUndoSnapshot()
         let before = value.prefixCharacters(cursor)
         let after = value.substring(from: cursor, length: value.count - cursor)
-        KillBuffer.shared.registerKill(after, append: true)
+        killBuffer.registerKill(after, append: true)
         value = before
         setLastAction(.kill)
     }
 
     private func yankKillBuffer() {
-        let killBuffer = KillBuffer.shared.yank()
-        guard !killBuffer.isEmpty else { return }
-        let before = value.prefixCharacters(cursor)
-        let after = value.substring(from: cursor, length: value.count - cursor)
-        value = before + killBuffer + after
-        cursor += killBuffer.count
+        let text = killBuffer.yank()
+        guard !text.isEmpty else { return }
+        pushUndoSnapshot()
+        insertAtCursor(text)
         setLastAction(.yank)
     }
 
     private func yankPop() {
-        guard lastAction == .yank, KillBuffer.shared.hasMultipleEntries() else { return }
+        guard lastAction == .yank, killBuffer.hasMultipleEntries() else { return }
+        pushUndoSnapshot()
 
-        let previousText = KillBuffer.shared.yank()
+        let previousText = killBuffer.yank()
         let deleteLength = min(previousText.count, cursor)
         if deleteLength > 0 {
             let before = value.prefixCharacters(cursor - deleteLength)
@@ -408,16 +453,13 @@ public final class Input: SystemCursorAware, KillBufferAware, Focusable {
             cursor -= deleteLength
         }
 
-        let nextText = KillBuffer.shared.rotate()
-        let before = value.prefixCharacters(cursor)
-        let after = value.substring(from: cursor, length: value.count - cursor)
-        value = before + nextText + after
-        cursor += nextText.count
+        insertAtCursor(killBuffer.rotate())
         setLastAction(.yank)
     }
 
     private func killWordBackwards() {
         guard cursor > 0 else { return }
+        pushUndoSnapshot()
 
         let oldCursor = cursor
         moveWordBackwards()
@@ -430,12 +472,13 @@ public final class Input: SystemCursorAware, KillBufferAware, Focusable {
         value = before + after
         cursor = deleteFrom
 
-        KillBuffer.shared.registerKill(deleted, append: true, prepend: true)
+        killBuffer.registerKill(deleted, append: true, prepend: true)
         setLastAction(.kill)
     }
 
     private func killWordForwards() {
         guard cursor < value.count else { return }
+        pushUndoSnapshot()
 
         let textAfterCursor = Array(value.substring(from: cursor, length: value.count - cursor))
         var index = 0
@@ -465,14 +508,14 @@ public final class Input: SystemCursorAware, KillBufferAware, Focusable {
         let deleted = value.substring(from: cursor, length: max(0, deleteTo - cursor))
         value = before + after
 
-        KillBuffer.shared.registerKill(deleted, append: true)
+        killBuffer.registerKill(deleted, append: true)
         setLastAction(.kill)
     }
 
     private func setLastAction(_ action: LastAction?) {
         lastAction = action
         if action != .kill {
-            KillBuffer.shared.breakChain()
+            killBuffer.breakChain()
         }
     }
 }

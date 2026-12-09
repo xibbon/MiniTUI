@@ -32,7 +32,8 @@ struct MT1RexCapabilityTests {
             #expect(!capabilities.trueColor)
             #expect(!capabilities.hyperlinks)
             let withColorHint = detectCapabilities(environment: environment.merging(["COLORTERM": "truecolor"]) { _, value in value })
-            #expect(withColorHint.trueColor)
+            // d87e3273f: screen ignores the inherited color hint.
+            #expect(withColorHint.trueColor == (hints["TERM"] != "screen-256color"))
         }
         let forwarded = detectCapabilities(environment: ["TERM_PROGRAM": "rex", "TMUX": "/tmp/tmux"], tmuxForwardsHyperlink: { true })
         #expect(forwarded.images == nil)
@@ -62,6 +63,60 @@ struct MT1RexCapabilityTests {
 @MainActor
 @Suite("MT1 literal fd queries")
 struct MT1LiteralFdQueryTests {
+    private nonisolated static let installedFd: String? = {
+        let env = ProcessInfo.processInfo.environment
+        let paths = (env["PATH"] ?? "").components(separatedBy: ":")
+        let piBin = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".pi/agent/bin").path
+        return (paths + [piBin]).map { URL(fileURLWithPath: $0).appendingPathComponent("fd").path }
+            .first(where: FileManager.default.isExecutableFile(atPath:))
+    }()
+
+    @Test("matches leading-hyphen queries literally without treating them as fd flags", .enabled(if: installedFd != nil))
+    func leadingHyphenResults() throws {
+        let fixture = try MT1FdFixture(files: ["ignored-u.txt", "ignored--no-ignore.txt", "user-test.ts",
+                                              "src/-config.ts", "-top.ts", "flag-u.ts", "flag--no-ignore.ts"])
+        defer { fixture.remove() }
+        try FileManager.default.createDirectory(at: fixture.base.appendingPathComponent(".git"), withIntermediateDirectories: false)
+        try "ignored-u.txt\nignored--no-ignore.txt\n".write(to: fixture.base.appendingPathComponent(".gitignore"),
+                                                           atomically: true, encoding: .utf8)
+        let provider = CombinedAutocompleteProvider(basePath: fixture.base.path, fdPath: Self.installedFd)
+        for (line, expected) in [("@-test", "@user-test.ts"), ("@src/-config", "@src/-config.ts"),
+                                 ("@-top", "@-top.ts"), ("@-u", "@flag-u.ts"), ("@--no-ignore", "@flag--no-ignore.ts")] {
+            let items = provider.getSuggestions(lines: [line], cursorLine: 0, cursorCol: line.count)?.items
+            #expect(items?.map(\.value) == [expected])
+        }
+    }
+
+    @Test("passes -- before the fd query pattern so leading hyphens are not parsed as flags")
+    func leadingHyphenArguments() throws {
+        let fixture = try MT1FdFixture(files: ["src/-config.ts"])
+        defer { fixture.remove() }
+        let provider = CombinedAutocompleteProvider(basePath: fixture.base.path, fdPath: fixture.executable.path)
+        for (line, pattern) in [("@-test", "-test"), ("@src/-config", "-config"), ("@-u", "-u"), ("@--no-ignore", "--no-ignore")] {
+            try "".write(to: fixture.argv, atomically: true, encoding: .utf8)
+            _ = provider.getSuggestions(lines: [line], cursorLine: 0, cursorCol: line.count)
+            let calls = try fixture.arguments()
+            #expect(calls.map { $0.contains("--max-depth") } == [true, false])
+            for args in calls {
+                #expect(Array(args.suffix(2)) == ["--", pattern])
+            }
+        }
+    }
+
+    @Test("omits -- when the @ query is empty")
+    func emptyQueryArguments() throws {
+        let fixture = try MT1FdFixture(files: [])
+        defer { fixture.remove() }
+        let provider = CombinedAutocompleteProvider(basePath: fixture.base.path, fdPath: fixture.executable.path)
+        _ = provider.getSuggestions(lines: ["@"], cursorLine: 0, cursorCol: 1)
+        let calls = try fixture.arguments()
+        #expect(calls.map { $0.contains("--max-depth") } == [true, false])
+        for args in calls {
+            #expect(!args.contains("--"))
+            #expect(!args.contains(""))
+        }
+    }
+
     @Test("fd matches the exact upstream literal query vectors")
     func literalQueries() throws {
         let fixture = try MT1FdFixture(files: ["pages/[id].tsx", "pages/(group).ts", "pages/index.tsx"])
@@ -79,6 +134,24 @@ struct MT1LiteralFdQueryTests {
             let calls = try fixture.recordedCalls()
             #expect(calls == ["\(searchBase)\t1\t1\t\(query)", "\(searchBase)\t\t1\t\(query)"])
         }
+    }
+
+    // The tag's case also feeds Windows output (`.\-folder\`); Swift keeps "\" (accepted divergence,
+    // Porting-Guide §1), so the directory comes as `./-folder/` here.
+    @Test("strips one ./ before filtering and classifying scoped fd results")
+    func prefixedFdResults() throws {
+        let fixture = try MT1FdFixture(files: ["src/-config.ts"])
+        defer { fixture.remove() }
+        let script = #"""
+        #!/bin/sh
+        printf '%s\n' './-config.ts' '././-other.ts' './-folder/' './.git' './.git/config'
+        """#
+        try script.write(to: fixture.executable, atomically: false, encoding: .utf8)
+        let provider = CombinedAutocompleteProvider(basePath: fixture.base.path, fdPath: fixture.executable.path)
+        let line = "@src/"
+        let items = provider.getSuggestions(lines: [line], cursorLine: 0, cursorCol: line.count)?.items ?? []
+        #expect(items.map(\.value).sorted() == ["@src/-config.ts", "@src/-folder/", "@src/./-other.ts"])
+        #expect(items.first { $0.value == "@src/-folder/" }?.label == "-folder/")
     }
 
     @Test("fd arguments escape each regex metacharacter while ranking uses the original query")
@@ -101,6 +174,7 @@ private struct MT1FdFixture {
     let base: URL
     let executable: URL
     let calls: URL
+    var argv: URL { root.appendingPathComponent("argv") }
 
     init(files: [String]) throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent("mt1-fd-\(UUID().uuidString)")
@@ -116,6 +190,7 @@ private struct MT1FdFixture {
         // Use Bash's regex engine so that a raw '[' or '(' query fails.
         let script = #"""
         #!/bin/bash
+        { printf '%s\t' "$@"; printf '\n'; } >> "$(dirname "$0")/argv"
         base=""
         query=""
         depth=""
@@ -145,6 +220,12 @@ private struct MT1FdFixture {
 
     func remove() {
         try? FileManager.default.removeItem(at: root)
+    }
+
+    func arguments() throws -> [[String]] {
+        try String(contentsOf: argv, encoding: .utf8).split(separator: "\n").map {
+            $0.dropLast().components(separatedBy: "\t")
+        }
     }
 
     func recordedCalls() throws -> [String] {

@@ -466,6 +466,10 @@ public final class Markdown: Component {
         text.components(separatedBy: "\n").map(context.applyText).joined(separator: "\n")
     }
 
+    private func applyBlockTextStyle(_ text: String, context: InlineStyleContext?) -> String {
+        context?.applyText(text) ?? applyDefaultStyle(text)
+    }
+
     private func escapeSingleTildeDelimiters(_ text: String) -> String {
         let characters = Array(text)
         var result = ""
@@ -567,7 +571,7 @@ public final class Markdown: Component {
             if children.count == 1,
                let marker = (children[0] as? InlineMarkup)?.plainText,
                let raw = rawDisplayMath[marker] {
-                return raw.components(separatedBy: "\n").map(applyDefaultStyle)
+                return raw.components(separatedBy: "\n").map { applyBlockTextStyle($0, context: context) }
             }
             if let context {
                 return [renderInlineChildren(paragraph, context: context)]
@@ -645,10 +649,10 @@ public final class Markdown: Component {
 
         if let html = block as? HTMLBlock {
             let remaining = stripHtmlComments(html.rawHTML).trimmingCharacters(in: .whitespacesAndNewlines)
-            return remaining.isEmpty ? [] : [applyDefaultStyle(remaining)]
+            return remaining.isEmpty ? [] : [applyBlockTextStyle(remaining, context: context)]
         }
 
-        return renderBlocks(Array(block.children), width: width)
+        return renderBlocks(Array(block.children), width: width, context: context)
     }
 
     private func renderBlocks(_ blocks: [Markup], width: Int, context: InlineStyleContext? = nil) -> [String] {
@@ -868,6 +872,7 @@ public final class Markdown: Component {
 
         for (index, item) in listItems.enumerated() {
             let bullet = ordered ? "\(startIndex + index). " : "- "
+            let firstPrefix = indent + theme.listBullet(bullet) + (context?.stylePrefix ?? "")
             let continuation = indent + String(repeating: " ", count: visibleWidth(bullet))
             let itemLines = renderListItem(item, depth: depth, context: context)
 
@@ -876,7 +881,7 @@ public final class Markdown: Component {
                     lines.append(first.text)
                 } else {
                     let parts = wrapTextWithAnsi(first.text, width: Int.max)
-                    lines.append(indent + theme.listBullet(bullet) + parts[0])
+                    lines.append(firstPrefix + parts[0])
                     lines.append(contentsOf: parts.dropFirst().map { continuation + $0 })
                 }
 
@@ -888,7 +893,7 @@ public final class Markdown: Component {
                     }
                 }
             } else {
-                lines.append(indent + theme.listBullet(bullet))
+                lines.append(firstPrefix)
             }
         }
 
@@ -905,9 +910,6 @@ public final class Markdown: Component {
             } else if let nestedOrdered = child as? OrderedList {
                 let nested = renderList(listItems: Array(nestedOrdered.listItems), ordered: true, startIndex: Int(nestedOrdered.startIndex), depth: depth + 1, context: context)
                 lines.append(contentsOf: nested.map { ListLine(text: $0, isNested: true) })
-            } else if let paragraph = child as? Paragraph {
-                let text = context.map { renderInlineChildren(paragraph, context: $0) } ?? renderInlineChildren(paragraph)
-                lines.append(ListLine(text: text, isNested: false))
             } else if let codeBlock = child as? CodeBlock {
                 lines.append(ListLine(text: theme.codeBlockBorder("```\(codeBlock.language ?? "")"), isNested: false))
                 let code = codeBlock.code.hasSuffix("\n") ? String(codeBlock.code.dropLast()) : codeBlock.code
@@ -922,9 +924,9 @@ public final class Markdown: Component {
                 }
                 lines.append(ListLine(text: theme.codeBlockBorder("```"), isNested: false))
             } else {
-                let text = renderBlock(child, width: Int.max).joined(separator: "\n")
-                if !text.isEmpty {
-                    lines.append(ListLine(text: text, isNested: false))
+                let childLines = renderBlock(child, width: Int.max, context: context)
+                if !childLines.isEmpty {
+                    lines.append(ListLine(text: childLines.joined(separator: "\n"), isNested: false))
                 }
             }
         }

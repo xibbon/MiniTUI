@@ -77,6 +77,7 @@ struct MT1CursorOverlayTests {
         if alt { tui.enableAltScreen(); #expect(tui.switchRenderer(to: .altScreen)) }
         let input = Input()
         input.setValue("abc")
+        input.handleInput("\u{01}") // tui-render.test.ts:1108 puts the cursor on "a".
         tui.addChild(input)
         tui.setFocus(input)
         tui.start()
@@ -101,6 +102,7 @@ struct MT1CursorOverlayTests {
         if alt { tui.enableAltScreen(); #expect(tui.switchRenderer(to: .altScreen)) }
         let input = Input()
         input.setValue("abc")
+        input.handleInput("\u{01}") // tui-render.test.ts:1129 puts the cursor on "a".
         tui.addChild(input)
         tui.start()
         defer { tui.stop() }
@@ -283,7 +285,8 @@ struct MT1CursorOverlayTests {
             let env = hints.merging(["TERM_PROGRAM": "herdr", "KITTY_WINDOW_ID": "1", "COLORTERM": "24bit"]) { _, new in new }
             let caps = detectCapabilities(environment: env, tmuxForwardsHyperlink: { true })
             #expect(caps.images == nil)
-            #expect(caps.trueColor)
+            // d87e3273f: screen ignores the inherited color hint.
+            #expect(caps.trueColor == (hints["TERM"] != "screen-256color"))
         }
         #expect(detectCapabilities(environment: ["TERM_PROGRAM": "herdr"]).images == .kitty)
     }

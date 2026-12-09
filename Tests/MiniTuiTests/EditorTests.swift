@@ -419,6 +419,57 @@ func shiftEnterBackslashLiteral() {
 }
 
 @MainActor
+@Suite("Shifted delete bindings", .serialized)
+struct ShiftedDeleteBindingTests {
+    @Test("deletes with Shift+Backspace and Shift+Delete")
+    func defaultsDeleteInEditor() {
+        let editor = Editor(theme: defaultEditorTheme)
+        editor.setText("abcdef")
+        editor.handleInput("\u{1B}[27;2;127~")
+        editor.handleInput("\u{1B}[127;2u")
+        #expect(editor.getText() == "abcd")
+        editor.handleInput("\u{1B}[H")
+        editor.handleInput("\u{1B}[3;2~")
+        #expect(editor.getText() == "bcd")
+
+        let bindings = TUIKeybindingsManager()
+        let backward = ["backspace", "shift+backspace"]
+        let forward = ["delete", "shift+delete", "ctrl+d"]
+        #expect(bindings.getKeys(TUIKeybinding.editorDeleteCharBackward) == backward)
+        #expect(bindings.getKeys(TUIKeybinding.editorDeleteCharForward) == forward)
+        #expect(DEFAULT_EDITOR_KEYBINDINGS[.deleteCharBackward] == backward)
+        #expect(DEFAULT_EDITOR_KEYBINDINGS[.deleteCharForward] == forward)
+    }
+
+    @Test("Input and Editor honor delete bindings that omit Shift")
+    func overridesRemoveShiftedDelete() {
+        let previous = getKeybindings()
+        defer { setKeybindings(previous) }
+        setKeybindings(TUIKeybindingsManager(userBindings: [
+            TUIKeybinding.editorDeleteCharBackward: ["backspace"],
+            TUIKeybinding.editorDeleteCharForward: ["delete"],
+        ]))
+
+        let editor = Editor(theme: defaultEditorTheme)
+        editor.setText("abcdef")
+        let input = Input()
+        input.setValue("abcdef")
+        for key in ["\u{1B}[27;2;127~", "\u{1B}[127;2u", "\u{1B}[H", "\u{1B}[3;2~"] {
+            editor.handleInput(key)
+            input.handleInput(key)
+        }
+        #expect(editor.getText() == "abcdef")
+        #expect(input.getValue() == "abcdef")
+        for key in ["\u{1B}[3~", "\u{1B}[F", "\u{7F}"] {
+            editor.handleInput(key)
+            input.handleInput(key)
+        }
+        #expect(editor.getText() == "bcde")
+        #expect(input.getValue() == "bcde")
+    }
+}
+
+@MainActor
 @Test("deletes single-code-unit unicode characters with Backspace")
 func deletesUmlauts() {
     let editor = Editor(theme: defaultEditorTheme)

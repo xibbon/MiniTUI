@@ -49,6 +49,29 @@ func detectsHerdrCapabilities() {
     }
 }
 
+@Test("ignores an inherited COLORTERM under screen")
+func screenColor() {
+    let screen = ["TERM": "screen.xterm-256color", "COLORTERM": "truecolor", "KITTY_WINDOW_ID": "1", "TMUX": ""]
+    let capabilities = detectCapabilities(environment: screen) {
+        Issue.record("GNU screen must bypass the tmux probe")
+        return true
+    }
+    #expect(capabilities.images == nil)
+    #expect(!capabilities.trueColor)
+    #expect(!capabilities.hyperlinks)
+    #expect(detectCapabilities(environment: ["TERM": "screen-direct"]).trueColor)
+    #expect(!detectCapabilities(environment: ["TERM": "screen-direct", "PI_TRUE_COLOR": "0"]).trueColor)
+    #expect(detectCapabilities(environment: ["TERM": "screen", "PI_TRUE_COLOR": "1"]).trueColor)
+    #expect(!detectCapabilities(environment: ["TERM": "screen", "PI_TRUE_COLOR": "true"]).trueColor)
+
+    var nested = screen
+    nested["TMUX"] = "/tmp/tmux"
+    let tmux = detectCapabilities(environment: nested) { true }
+    #expect(tmux.images == nil)
+    #expect(tmux.trueColor)
+    #expect(tmux.hyperlinks)
+}
+
 @Test("Herdr honors an explicit hyperlink override")
 func herdrHyperlinkOverride() {
     let capabilities = detectCapabilities(environment: ["TERM_PROGRAM": "herdr", "PI_HYPERLINKS": "0"])

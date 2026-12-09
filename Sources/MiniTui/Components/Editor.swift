@@ -617,11 +617,11 @@ open class Editor: SystemCursorAware, KillBufferAware, EditorComponent {
             killWordForwards()
             return
         }
-        if kb.matches(input, TUIKeybinding.editorDeleteCharBackward) || matchesKey(input, Key.shift("backspace")) {
+        if kb.matches(input, TUIKeybinding.editorDeleteCharBackward) {
             handleBackspace()
             return
         }
-        if kb.matches(input, TUIKeybinding.editorDeleteCharForward) || matchesKey(input, Key.shift("delete")) {
+        if kb.matches(input, TUIKeybinding.editorDeleteCharForward) {
             handleForwardDelete()
             return
         }
