@@ -115,7 +115,11 @@ func containsMarkdownTableStart(_ source: String) -> Bool {
     return false
 }
 
-private func transformMathSegment(_ source: String, width: Int, rawFallback: (String) -> String) -> String {
+/// `protectDisplay`, when set, takes the raw source and the rendered layout (nil when LaTeX did not
+/// render) of each display math span and returns a placeholder. The renderer then chooses the form
+/// with the width of the block that holds the math.
+private func transformMathSegment(_ source: String, width: Int, rawFallback: (String) -> String,
+                                  protectDisplay: ((String, String?) -> String)? = nil) -> String {
     let characters = Array(source)
     var result = ""
     var position = 0
@@ -186,6 +190,12 @@ private func transformMathSegment(_ source: String, width: Int, rawFallback: (St
         }
 
         let latexSource = display ? body.trimmingCharacters(in: .whitespacesAndNewlines) : body
+        if display, let protectDisplay {
+            let raw = String(characters[position..<closeEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
+            result += protectDisplay(raw, renderLatex(latexSource, options: RenderLatexOptions(display: true)))
+            position = closeEnd
+            continue
+        }
         if let rendered = renderLatex(latexSource, options: RenderLatexOptions(display: display)) {
             if display, rendered.split(separator: "\n", omittingEmptySubsequences: false).contains(where: { visibleWidth(String($0)) > width }) {
                 result += rawFallback(String(characters[position..<closeEnd]).trimmingCharacters(in: .whitespacesAndNewlines))
@@ -203,9 +213,25 @@ private func transformMathSegment(_ source: String, width: Int, rawFallback: (St
     return result
 }
 
+/// A display math span kept out of Markdown parsing: its raw source and its rendered layout.
+struct MarkdownDisplayMath: Equatable {
+    let raw: String
+    let rendered: String?
+
+    /// The rendered rows when every row fits `width`, else the raw source rows. A 2D layout
+    /// cannot be wrapped row by row.
+    func lines(width: Int) -> [String] {
+        if let rendered {
+            let rows = rendered.components(separatedBy: "\n")
+            if rows.allSatisfy({ visibleWidth($0) <= width }) { return rows }
+        }
+        return raw.components(separatedBy: "\n")
+    }
+}
+
 struct MarkdownLatexTransformResult {
     let source: String
-    let rawDisplayMath: [String: String]
+    let rawDisplayMath: [String: MarkdownDisplayMath]
 }
 
 private func transformMarkdownLatexResult(_ source: String, width: Int, protectRaw: Bool) -> MarkdownLatexTransformResult {
@@ -213,8 +239,19 @@ private func transformMarkdownLatexResult(_ source: String, width: Int, protectR
     var result: [String] = []
     var pending: [String] = []
     var openFence: MarkdownFence?
-    var rawDisplayMath: [String: String] = [:]
+    var rawDisplayMath: [String: MarkdownDisplayMath] = [:]
     var markerIndex = 0
+
+    func protectDisplay(_ raw: String, _ rendered: String?) -> String {
+        var marker = "\u{E000}MiniTuiMath\(markerIndex)\u{E001}"
+        while source.contains(marker) {
+            markerIndex += 1
+            marker = "\u{E000}MiniTuiMath\(markerIndex)\u{E001}"
+        }
+        rawDisplayMath[marker] = MarkdownDisplayMath(raw: raw, rendered: rendered)
+        markerIndex += 1
+        return marker
+    }
 
     func rawFallback(_ raw: String) -> String {
         guard protectRaw else { return raw }
@@ -223,14 +260,15 @@ private func transformMarkdownLatexResult(_ source: String, width: Int, protectR
             markerIndex += 1
             marker = "\u{E000}MiniTuiMath\(markerIndex)\u{E001}"
         }
-        rawDisplayMath[marker] = raw
+        rawDisplayMath[marker] = MarkdownDisplayMath(raw: raw, rendered: nil)
         markerIndex += 1
         return marker
     }
 
     func flushPending() {
         guard !pending.isEmpty else { return }
-        let transformed = transformMathSegment(pending.joined(separator: "\n"), width: width, rawFallback: rawFallback)
+        let transformed = transformMathSegment(pending.joined(separator: "\n"), width: width, rawFallback: rawFallback,
+                                               protectDisplay: protectRaw ? protectDisplay : nil)
         result += transformed.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         pending.removeAll(keepingCapacity: true)
     }

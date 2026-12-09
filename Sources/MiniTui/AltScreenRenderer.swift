@@ -43,7 +43,7 @@ public enum AltScreenMouseMotion: Sendable, Equatable {
     static func resolved(_ motion: AltScreenMouseMotion, environment: [String: String]) -> AltScreenMouseMotion {
         guard motion == .auto else { return motion }
         let term = (environment["TERM"] ?? "").lowercased()
-        let inMultiplexer = environment["TMUX"] != nil
+        let inMultiplexer = environment["TMUX"]?.isEmpty == false
             || environment["ZELLIJ"] != nil
             || environment["STY"] != nil
             || term.hasPrefix("tmux")

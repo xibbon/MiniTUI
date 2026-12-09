@@ -543,12 +543,12 @@ open class Editor: SystemCursorAware, KillBufferAware, EditorComponent {
             return
         }
 
-        if matchesKey(input, Key.ctrl("z")) {
+        let kb = getKeybindings()
+
+        if isSuspendKey(input, keybindings: kb) {
             sendSuspendSignal()
             return
         }
-
-        let kb = getKeybindings()
 
         if let activeJump = jumpMode {
             if kb.matches(input, TUIKeybinding.editorJumpForward) || kb.matches(input, TUIKeybinding.editorJumpBackward) {

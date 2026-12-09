@@ -182,7 +182,8 @@ public final class SettingsList: SystemCursorAware, MouseFocusOwner {
         } else if kb.matches(data, TUIKeybinding.selectCancel) {
             onCancel()
         } else if searchEnabled, let searchInput {
-            let sanitized = data.replacingOccurrences(of: " ", with: "")
+            // Decode CSI-u and modifyOtherKeys first, so Shift+Space is removed like a plain space.
+            let sanitized = (decodePrintableKey(data) ?? data).replacingOccurrences(of: " ", with: "")
             guard !sanitized.isEmpty else { return }
             let previousQuery = searchInput.getValue()
             searchInput.handleInput(sanitized)

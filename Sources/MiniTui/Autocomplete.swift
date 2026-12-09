@@ -186,6 +186,8 @@ private func walkDirectoryWithFd(
         let isDirectory = FileManager.default.fileExists(atPath: fullPath, isDirectory: &isDirFlag)
             ? isDirFlag.boolValue
             : path.hasSuffix("/")
+        // Some fd versions print a directory without the trailing "/". The callers expect it.
+        if isDirectory && !path.hasSuffix("/") { path += "/" }
         return (path: path, isDirectory: isDirectory)
     }
 }
@@ -688,7 +690,7 @@ public final class CombinedAutocompleteProvider: AutocompleteProvider {
         return scored.map { scoredEntry in
             let entryPath = scoredEntry.entry.path
             let isDirectory = scoredEntry.entry.isDirectory
-            let pathWithoutSlash = isDirectory ? String(entryPath.dropLast()) : entryPath
+            let pathWithoutSlash = isDirectory && entryPath.hasSuffix("/") ? String(entryPath.dropLast()) : entryPath
             let displayPath = if let scopedQuery {
                 scopedPathForDisplay(displayBase: scopedQuery.displayBase, relativePath: pathWithoutSlash)
             } else {

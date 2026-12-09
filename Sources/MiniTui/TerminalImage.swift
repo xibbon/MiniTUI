@@ -449,15 +449,19 @@ private func detectCapabilitiesFromEnvironment(_ env: [String: String], tmuxForw
     let hasScreenSession = env["STY"] != nil
     let hyperlinks = !hasScreenSession || tmuxForwardsHyperlink()
 
+    // GNU screen with a TERM that does not start with "screen" (for example "term xterm-256color" in
+    // .screenrc): screen does not pass graphics, and the outer terminal's variables (KITTY_WINDOW_ID,
+    // TERM_PROGRAM) do not tell its color support. Only an explicit true color hint is used, as the
+    // tag does for herdr and Rex in a screen session.
+    if hasScreenSession {
+        return TerminalCapabilities(images: nil, trueColor: hasTrueColorHint, hyperlinks: hyperlinks)
+    }
+
     if termProgram == "herdr" {
-        return TerminalCapabilities(images: hasScreenSession ? nil : .kitty, trueColor: hasTrueColorHint, hyperlinks: hyperlinks)
+        return TerminalCapabilities(images: .kitty, trueColor: hasTrueColorHint, hyperlinks: hyperlinks)
     }
 
     if termProgram == "rex" {
-        // Keep multiplexer limits before Rex's own terminal capabilities.
-        if hasScreenSession {
-            return TerminalCapabilities(images: nil, trueColor: hasTrueColorHint, hyperlinks: hyperlinks)
-        }
         return TerminalCapabilities(images: .kitty, trueColor: true, hyperlinks: true)
     }
 

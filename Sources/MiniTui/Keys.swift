@@ -1184,12 +1184,24 @@ func decodeKittyPrintable(_ data: String) -> String? {
           let modValue = Int(match[4].isEmpty ? "1" : match[4]) else { return nil }
     let modifier = modValue - 1
     guard modifier & ~printableModifierMask == 0 else { return nil }
-    let useShifted = modifier & Modifiers.shift != 0 && !match[2].isEmpty
+    // Event type 3 is a key release: it does not insert text.
+    guard match[5] != "3" else { return nil }
+    let hasShift = modifier & Modifiers.shift != 0
+    let useShifted = hasShift && !match[2].isEmpty
     guard let codepoint = Int(useShifted ? match[2] : match[1]) else { return nil }
     let normalized = normalizeKittyFunctionalCodepoint(codepoint)
     // Kitty reserves U+E000 through U+F8FF for function keys.
     guard !(0xE000...0xF8FF).contains(normalized) else { return nil }
-    return printableText(normalized)
+    guard let text = printableText(normalized) else { return nil }
+    if hasShift && !useShifted {
+        // Without alternate-key reporting the terminal sends only the base key. Shift on a letter
+        // gives its uppercase form and Shift+Space gives a space. For other keys the shifted
+        // character depends on the keyboard layout, so do not guess.
+        guard let scalar = text.unicodeScalars.first else { return nil }
+        if scalar.properties.changesWhenUppercased { return text.uppercased() }
+        return scalar == " " ? text : nil
+    }
+    return text
 }
 
 /// Decode printable Kitty CSI-u or xterm modifyOtherKeys input.

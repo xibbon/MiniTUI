@@ -159,10 +159,12 @@ public final class Markdown: Component {
 
     private var cachedText: String?
     private var cachedTransformedText: String?
-    private var cachedRawDisplayMath: [String: String]?
+    private var cachedRawDisplayMath: [String: MarkdownDisplayMath]?
     private var cachedWidth: Int?
     private var cachedLines: [String]?
-    private var rawDisplayMath: [String: String] = [:]
+    private var rawDisplayMath: [String: MarkdownDisplayMath] = [:]
+    /// Width of the paragraph being rendered, for display math inside paragraph text.
+    private var paragraphWidth = Int.max
 
     /// Create a Markdown component.
     public init(
@@ -214,7 +216,7 @@ public final class Markdown: Component {
         }
         let contentWidth = max(1, width - paddingX * 2)
         var transformedText = text
-        var wideMathBlocks: [String: String] = [:]
+        var wideMathBlocks: [String: MarkdownDisplayMath] = [:]
         for transform in options.sourceTransforms {
             transformedText = transform(transformedText, contentWidth)
         }
@@ -570,9 +572,12 @@ public final class Markdown: Component {
             let children = Array(paragraph.children)
             if children.count == 1,
                let marker = (children[0] as? InlineMarkup)?.plainText,
-               let raw = rawDisplayMath[marker] {
-                return raw.components(separatedBy: "\n").map { applyBlockTextStyle($0, context: context) }
+               let math = rawDisplayMath[marker] {
+                return math.lines(width: width).map { applyBlockTextStyle($0, context: context) }
             }
+            let savedParagraphWidth = paragraphWidth
+            paragraphWidth = width
+            defer { paragraphWidth = savedParagraphWidth }
             if let context {
                 return [renderInlineChildren(paragraph, context: context)]
             }
@@ -606,11 +611,11 @@ public final class Markdown: Component {
         }
 
         if let list = block as? UnorderedList {
-            return renderList(listItems: Array(list.listItems), ordered: false, startIndex: 1, depth: 0, context: context)
+            return renderList(listItems: Array(list.listItems), ordered: false, startIndex: 1, depth: 0, width: width, context: context)
         }
 
         if let list = block as? OrderedList {
-            return renderList(listItems: Array(list.listItems), ordered: true, startIndex: Int(list.startIndex), depth: 0, context: context)
+            return renderList(listItems: Array(list.listItems), ordered: true, startIndex: Int(list.startIndex), depth: 0, width: width, context: context)
         }
 
         if let table = block as? Table {
@@ -760,11 +765,41 @@ public final class Markdown: Component {
             let renderedText = options.preserveBackslashEscapes
                 ? sourceText(for: markup) ?? text
                 : text
+            if !rawDisplayMath.isEmpty, renderedText.contains("\u{E000}MiniTuiMath") {
+                return renderTextWithDisplayMath(renderedText, context: context)
+            }
             return renderingLink ? applyTextWithNewlines(renderedText, context: context)
                 : renderBareURLs(renderedText, context: context)
         }
 
         return ""
+    }
+
+    /// Text that holds display math placeholders next to other text: each placeholder becomes
+    /// the math lines for the paragraph width, and the other text renders as usual.
+    private func renderTextWithDisplayMath(_ text: String, context: InlineStyleContext) -> String {
+        var output = ""
+        var remaining = Substring(text)
+        while let start = remaining.range(of: "\u{E000}MiniTuiMath"),
+              let end = remaining[start.upperBound...].range(of: "\u{E001}") {
+            let marker = String(remaining[start.lowerBound..<end.upperBound])
+            let before = String(remaining[..<start.lowerBound])
+            if !before.isEmpty {
+                output += renderingLink ? applyTextWithNewlines(before, context: context)
+                    : renderBareURLs(before, context: context)
+            }
+            if let math = rawDisplayMath[marker] {
+                output += applyTextWithNewlines(math.lines(width: paragraphWidth).joined(separator: "\n"), context: context)
+            } else {
+                output += applyTextWithNewlines(marker, context: context)
+            }
+            remaining = remaining[end.upperBound...]
+        }
+        if !remaining.isEmpty {
+            output += renderingLink ? applyTextWithNewlines(String(remaining), context: context)
+                : renderBareURLs(String(remaining), context: context)
+        }
+        return output
     }
 
     /// Swift Markdown retains source ranges for parsed text nodes. Use that source when asked
@@ -866,7 +901,7 @@ public final class Markdown: Component {
         let isNested: Bool
     }
 
-    private func renderList(listItems: [ListItem], ordered: Bool, startIndex: Int, depth: Int, context: InlineStyleContext? = nil) -> [String] {
+    private func renderList(listItems: [ListItem], ordered: Bool, startIndex: Int, depth: Int, width: Int, context: InlineStyleContext? = nil) -> [String] {
         var lines: [String] = []
         let indent = String(repeating: "  ", count: depth)
 
@@ -874,13 +909,15 @@ public final class Markdown: Component {
             let bullet = ordered ? "\(startIndex + index). " : "- "
             let firstPrefix = indent + theme.listBullet(bullet) + (context?.stylePrefix ?? "")
             let continuation = indent + String(repeating: " ", count: visibleWidth(bullet))
-            let itemLines = renderListItem(item, depth: depth, context: context)
+            // Block children (rules, tables, display math) get the width after the indent and bullet.
+            let itemWidth = max(1, width - visibleWidth(indent) - visibleWidth(bullet))
+            let itemLines = renderListItem(item, depth: depth, listWidth: width, itemWidth: itemWidth, context: context)
 
             if let first = itemLines.first {
                 if first.isNested {
                     lines.append(first.text)
                 } else {
-                    let parts = wrapTextWithAnsi(first.text, width: Int.max)
+                    let parts = wrapTextWithAnsi(first.text, width: itemWidth)
                     lines.append(firstPrefix + parts[0])
                     lines.append(contentsOf: parts.dropFirst().map { continuation + $0 })
                 }
@@ -889,7 +926,7 @@ public final class Markdown: Component {
                     if line.isNested {
                         lines.append(line.text)
                     } else {
-                        lines.append(contentsOf: wrapTextWithAnsi(line.text, width: Int.max).map { continuation + $0 })
+                        lines.append(contentsOf: wrapTextWithAnsi(line.text, width: itemWidth).map { continuation + $0 })
                     }
                 }
             } else {
@@ -900,15 +937,15 @@ public final class Markdown: Component {
         return lines
     }
 
-    private func renderListItem(_ item: ListItem, depth: Int, context: InlineStyleContext? = nil) -> [ListLine] {
+    private func renderListItem(_ item: ListItem, depth: Int, listWidth: Int, itemWidth: Int, context: InlineStyleContext? = nil) -> [ListLine] {
         var lines: [ListLine] = []
 
         for child in item.children {
             if let nestedUnordered = child as? UnorderedList {
-                let nested = renderList(listItems: Array(nestedUnordered.listItems), ordered: false, startIndex: 1, depth: depth + 1, context: context)
+                let nested = renderList(listItems: Array(nestedUnordered.listItems), ordered: false, startIndex: 1, depth: depth + 1, width: listWidth, context: context)
                 lines.append(contentsOf: nested.map { ListLine(text: $0, isNested: true) })
             } else if let nestedOrdered = child as? OrderedList {
-                let nested = renderList(listItems: Array(nestedOrdered.listItems), ordered: true, startIndex: Int(nestedOrdered.startIndex), depth: depth + 1, context: context)
+                let nested = renderList(listItems: Array(nestedOrdered.listItems), ordered: true, startIndex: Int(nestedOrdered.startIndex), depth: depth + 1, width: listWidth, context: context)
                 lines.append(contentsOf: nested.map { ListLine(text: $0, isNested: true) })
             } else if let codeBlock = child as? CodeBlock {
                 lines.append(ListLine(text: theme.codeBlockBorder("```\(codeBlock.language ?? "")"), isNested: false))
@@ -924,7 +961,7 @@ public final class Markdown: Component {
                 }
                 lines.append(ListLine(text: theme.codeBlockBorder("```"), isNested: false))
             } else {
-                let childLines = renderBlock(child, width: Int.max, context: context)
+                let childLines = renderBlock(child, width: itemWidth, context: context)
                 if !childLines.isEmpty {
                     lines.append(ListLine(text: childLines.joined(separator: "\n"), isNested: false))
                 }

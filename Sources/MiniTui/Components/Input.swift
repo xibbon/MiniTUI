@@ -54,7 +54,9 @@ public final class Input: SystemCursorAware, KillBufferAware, Focusable {
 
     /// Replace the value and put the cursor at the end. Undo restores the previous edit.
     public func setValue(_ value: String) {
-        setLastAction(nil)
+        // Break the shared kill chain only when this input made it, so a programmatic
+        // update does not join the kills of a different component.
+        setLastAction(nil, breakSharedChain: lastAction == .kill)
         if !self.value.utf8.elementsEqual(value.utf8) {
             pushUndoSnapshot()
         }
@@ -88,7 +90,9 @@ public final class Input: SystemCursorAware, KillBufferAware, Focusable {
             return
         }
 
-        if matchesKey(input, Key.ctrl("z")) {
+        let kb = getKeybindings()
+
+        if isSuspendKey(input, keybindings: kb) {
             setLastAction(nil)
             sendSuspendSignal()
             return
@@ -101,8 +105,6 @@ public final class Input: SystemCursorAware, KillBufferAware, Focusable {
                 return
             }
         }
-
-        let kb = getKeybindings()
 
         if kb.matches(input, TUIKeybinding.selectCancel) {
             setLastAction(nil)
@@ -402,13 +404,24 @@ public final class Input: SystemCursorAware, KillBufferAware, Focusable {
     private func handlePaste(_ pastedText: String) {
         pushUndoSnapshot()
         setLastAction(nil)
-        let cleanText = pastedText
-            .replacingOccurrences(of: "\t", with: "    ")
-            .replacingOccurrences(of: "\r\n", with: "")
-            .replacingOccurrences(of: "\r", with: "")
-            .replacingOccurrences(of: "\n", with: "")
+        insertAtCursor(Input.singleLineText(pastedText))
+    }
 
-        insertAtCursor(cleanText)
+    /// Make text safe for the single-line value: a tab becomes four spaces, and
+    /// line breaks and other C0, DEL and C1 control characters are removed.
+    static func singleLineText(_ text: String) -> String {
+        var scalars = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0x09:
+                scalars.append(contentsOf: "    ".unicodeScalars)
+            case 0x00...0x1F, 0x7F...0x9F:
+                continue
+            default:
+                scalars.append(scalar)
+            }
+        }
+        return String(scalars)
     }
 
     private func killToStartOfLine() {
@@ -433,7 +446,7 @@ public final class Input: SystemCursorAware, KillBufferAware, Focusable {
     }
 
     private func yankKillBuffer() {
-        let text = killBuffer.yank()
+        let text = Input.singleLineText(killBuffer.yank())
         guard !text.isEmpty else { return }
         pushUndoSnapshot()
         insertAtCursor(text)
@@ -444,7 +457,7 @@ public final class Input: SystemCursorAware, KillBufferAware, Focusable {
         guard lastAction == .yank, killBuffer.hasMultipleEntries() else { return }
         pushUndoSnapshot()
 
-        let previousText = killBuffer.yank()
+        let previousText = Input.singleLineText(killBuffer.yank())
         let deleteLength = min(previousText.count, cursor)
         if deleteLength > 0 {
             let before = value.prefixCharacters(cursor - deleteLength)
@@ -453,7 +466,7 @@ public final class Input: SystemCursorAware, KillBufferAware, Focusable {
             cursor -= deleteLength
         }
 
-        insertAtCursor(killBuffer.rotate())
+        insertAtCursor(Input.singleLineText(killBuffer.rotate()))
         setLastAction(.yank)
     }
 
@@ -512,9 +525,9 @@ public final class Input: SystemCursorAware, KillBufferAware, Focusable {
         setLastAction(.kill)
     }
 
-    private func setLastAction(_ action: LastAction?) {
+    private func setLastAction(_ action: LastAction?, breakSharedChain: Bool = true) {
         lastAction = action
-        if action != .kill {
+        if action != .kill && breakSharedChain {
             killBuffer.breakChain()
         }
     }
