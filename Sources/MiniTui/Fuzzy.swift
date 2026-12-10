@@ -14,50 +14,53 @@ public struct FuzzyMatch: Sendable, Equatable {
 /// Return whether all characters in the query appear in order (case-insensitive).
 /// Lower score means a better match.
 public func fuzzyMatch(_ query: String, _ text: String) -> FuzzyMatch {
-    let queryLower = query.lowercased()
-    let textLower = text.lowercased()
+    // The upstream matcher uses locale-independent case conversion and UTF-16 offsets.
+    let rootLocale = Locale(identifier: "")
+    let queryLower = query.lowercased(with: rootLocale)
+    let textUnits = Array(text.lowercased(with: rootLocale).utf16)
 
-    let primary = matchFuzzyQuery(queryLower, textLower)
+    let primary = matchFuzzyQuery(Array(queryLower.utf16), textUnits)
     if primary.matches { return primary }
 
-    let letters = queryLower.prefix { $0 >= "a" && $0 <= "z" }
-    let digitsAfterLetters = queryLower.dropFirst(letters.count)
-    let digits = queryLower.prefix { $0 >= "0" && $0 <= "9" }
-    let lettersAfterDigits = queryLower.dropFirst(digits.count)
     let swapped: String
-    if !letters.isEmpty, !digitsAfterLetters.isEmpty,
-       digitsAfterLetters.allSatisfy({ $0 >= "0" && $0 <= "9" }) {
-        swapped = String(digitsAfterLetters) + letters
-    } else if !digits.isEmpty, !lettersAfterDigits.isEmpty,
-              lettersAfterDigits.allSatisfy({ $0 >= "a" && $0 <= "z" }) {
-        swapped = String(lettersAfterDigits) + digits
+    if let match = queryLower.wholeMatch(of: /([a-z]+)([0-9]+)/) {
+        swapped = String(match.2) + match.1
+    } else if let match = queryLower.wholeMatch(of: /([0-9]+)([a-z]+)/) {
+        swapped = String(match.2) + match.1
     } else {
         return primary
     }
-    let fallback = matchFuzzyQuery(swapped, textLower)
+    let fallback = matchFuzzyQuery(Array(swapped.utf16), textUnits)
     return fallback.matches ? FuzzyMatch(matches: true, score: fallback.score + 5) : primary
 }
 
-private func matchFuzzyQuery(_ queryLower: String, _ textLower: String) -> FuzzyMatch {
+// ECMAScript whitespace includes the byte order mark and excludes NEXT LINE.
+private func isFuzzyWhitespace(_ scalar: Unicode.Scalar) -> Bool {
+    scalar == "\u{FEFF}" || (scalar != "\u{0085}" && scalar.properties.isWhitespace)
+}
 
-    if queryLower.isEmpty {
+private func isFuzzyBoundary(_ unit: UInt16) -> Bool {
+    guard let scalar = Unicode.Scalar(unit) else { return false }
+    return isFuzzyWhitespace(scalar) || "-_./:".unicodeScalars.contains(scalar)
+}
+
+private func matchFuzzyQuery(_ queryUnits: [UInt16], _ textUnits: [UInt16]) -> FuzzyMatch {
+    if queryUnits.isEmpty {
         return FuzzyMatch(matches: true, score: 0)
     }
 
-    if queryLower.count > textLower.count {
+    if queryUnits.count > textUnits.count {
         return FuzzyMatch(matches: false, score: 0)
     }
 
-    let queryChars = Array(queryLower)
-    let textChars = Array(textLower)
     var queryIndex = 0
     var positions: [Int] = []
 
-    for i in 0..<textChars.count {
-        if queryIndex >= queryChars.count {
+    for i in textUnits.indices {
+        if queryIndex >= queryUnits.count {
             break
         }
-        if textChars[i] != queryChars[queryIndex] {
+        if textUnits[i] != queryUnits[queryIndex] {
             continue
         }
 
@@ -65,23 +68,23 @@ private func matchFuzzyQuery(_ queryLower: String, _ textLower: String) -> Fuzzy
         queryIndex += 1
     }
 
-    if queryIndex < queryChars.count {
+    if queryIndex < queryUnits.count {
         return FuzzyMatch(matches: false, score: 0)
     }
 
-    func scorePositions(_ positions: [Int]) -> Double {
+    func scorePositions(_ positions: some Sequence<Int>) -> Double {
         var score = 0.0
-        var last: Int? = nil
+        var last = -1
         var consecutive = 0
         for i in positions {
-            if let last, last == i - 1 {
+            if last == i - 1 {
                 consecutive += 1
                 score -= Double(consecutive * 5)
             } else {
                 consecutive = 0
-                if let last { score += Double(i - last - 1) * 2 }
+                if last >= 0 { score += Double(i - last - 1) * 2 }
             }
-            if i == 0 || textChars[i - 1].isWhitespace || "-_./:".contains(textChars[i - 1]) {
+            if i == 0 || isFuzzyBoundary(textUnits[i - 1]) {
                 score -= 10
             }
             score += Double(i) * 0.1
@@ -90,25 +93,31 @@ private func matchFuzzyQuery(_ queryLower: String, _ textLower: String) -> Fuzzy
         return score
     }
     var score = scorePositions(positions)
-    if queryChars.count <= textChars.count {
-        for start in 0...(textChars.count - queryChars.count)
-            where Array(textChars[start..<(start + queryChars.count)]) == queryChars {
-            score = min(score, scorePositions(Array(start..<(start + queryChars.count))))
+    for start in 0...(textUnits.count - queryUnits.count) where textUnits[start] == queryUnits[0] {
+        let range = start..<(start + queryUnits.count)
+        if textUnits[range].elementsEqual(queryUnits) {
+            score = min(score, scorePositions(range))
         }
     }
-    if queryLower == textLower { score -= 100 }
+    if queryUnits == textUnits { score -= 100 }
     return FuzzyMatch(matches: true, score: score)
 }
 
 /// Filter and sort items by fuzzy match quality (best matches first).
-/// Supports space-separated tokens; all tokens must match.
+/// All tokens must match. Whitespace and slashes separate tokens.
 public func fuzzyFilter<T>(_ items: [T], query: String, getText: (T) -> String) -> [T] {
-    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmed.isEmpty {
-        return items
-    }
+    fuzzyFilter(items, query: query, getText: getText, getPenalty: nil)
+}
 
-    let tokens = trimmed.split(whereSeparator: { $0.isWhitespace }).map(String.init).filter { !$0.isEmpty }
+/// Add the penalty once for each item that matches all tokens. Lower scores come first.
+/// Items with equal scores keep their input order. A query with no tokens returns all items.
+public func fuzzyFilter<T>(
+    _ items: [T],
+    query: String,
+    getText: (T) -> String,
+    getPenalty: ((T) -> Double)?
+) -> [T] {
+    let tokens = query.unicodeScalars.split { $0 == "/" || isFuzzyWhitespace($0) }.map(String.init)
     if tokens.isEmpty {
         return items
     }
@@ -132,6 +141,7 @@ public func fuzzyFilter<T>(_ items: [T], query: String, getText: (T) -> String) 
         }
 
         if allMatch {
+            totalScore += getPenalty?(item) ?? 0
             results.append((item: item, score: totalScore))
         }
     }
