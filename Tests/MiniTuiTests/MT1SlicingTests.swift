@@ -24,6 +24,14 @@ struct MT1SlicingTests {
         #expect(getGraphemeCellRange(line: accented, column: 2) == .init(start: 2, end: 3))
     }
 
+    @Test("slices Greek and Cyrillic by cell and keeps Cyrillic combining marks on their base")
+    func greekAndCyrillicSlices() {
+        expectSlice("привет αβγ", 2, 6, true, "ивет α", 6)
+        let titlo = "→ж\u{0483}→"
+        expectSlice(titlo, 1, 1, true, "ж\u{0483}", 1)
+        #expect(getGraphemeCellRange(line: titlo, column: 2) == .init(start: 2, end: 3))
+    }
+
     @Test("Match the previous slicer on 20,000 seeded inputs")
     func seededDifferentialCorpus() {
         var random = SliceRandom(seed: 0x9549_1600)

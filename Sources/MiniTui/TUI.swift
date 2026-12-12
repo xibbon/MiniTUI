@@ -163,6 +163,9 @@ public final class TUI: Container {
     /// When true, show and position the terminal cursor instead of rendering a custom cursor.
     public var useSystemCursor = false {
         didSet {
+            if oldValue != useSystemCursor {
+                (activeRenderer as? MainScreenRenderer)?.invalidateRowReuse()
+            }
             updateCursorMode()
         }
     }
@@ -315,6 +318,7 @@ public final class TUI: Container {
             activeRenderer.stop(preserveScreen: true)
         }
         nextRenderer.takeOverRenderState(from: activeRenderer)
+        (nextRenderer as? MainScreenRenderer)?.invalidateRowReuse()
         activeRenderer = nextRenderer
         invalidate()
         if terminalStarted {
@@ -1043,7 +1047,7 @@ public final class TUI: Container {
     }
 
     private func hideImagesUnderOverlay(
-        _ lines: inout [String], bounds: OverlayBounds, viewportStart: Int
+        _ lines: inout [String], bounds: OverlayBounds, viewportStart: Int, onHiddenImage: ((Int) -> Void)?
     ) {
         guard bounds.height > 0 else { return }
         // Kitty images above the viewport can extend into the visible rows.
@@ -1056,7 +1060,9 @@ public final class TUI: Container {
             if firstRow < bounds.row + bounds.height && lastRow >= bounds.row
                 && extent.startCol < bounds.col + bounds.width
                 && (extent.endCol.map { $0 > bounds.col } ?? true) {
-                lines[index] = stripImageSequences(lines[index])
+                let stripped = stripImageSequences(lines[index])
+                if let onHiddenImage, stripped != lines[index] { onHiddenImage(index) }
+                lines[index] = stripped
             }
         }
     }
@@ -1065,7 +1071,8 @@ public final class TUI: Container {
         _ lines: [String],
         termWidth: Int,
         termHeight: Int,
-        lineOrigins: LineOrigins? = nil
+        lineOrigins: LineOrigins? = nil,
+        onHiddenImage: ((Int) -> Void)? = nil
     ) -> [String] {
         renderedOverlayLayouts = []
         for entry in overlayStack { entry.bounds = nil }
@@ -1106,7 +1113,7 @@ public final class TUI: Container {
         for overlay in rendered {
             hideImagesUnderOverlay(&result, bounds: OverlayBounds(
                 row: overlay.row, col: overlay.col, width: overlay.width, height: overlay.lines.count
-            ), viewportStart: viewportStart)
+            ), viewportStart: viewportStart, onHiddenImage: onHiddenImage)
             let overlayObj: AnyObject = overlay.component
             let overlayName = "\(type(of: overlay.component))@\(Unmanaged.passUnretained(overlayObj).toOpaque())"
             for i in 0..<overlay.lines.count {
@@ -1193,6 +1200,12 @@ public final class TUI: Container {
         if stopped { return }
         let width = terminal.columns
         let height = terminal.rows
+        let mainRenderer = activeRenderer as? MainScreenRenderer
+
+        func renderComponents() -> [String] {
+            guard mainRenderer != nil else { return render(width: width) }
+            return ChildLines.$compareTerminalBytes.withValue(true) { render(width: width) }
+        }
 
         var renderedLines: [String]
         var layoutFrame: LayoutFrame?
@@ -1216,7 +1229,7 @@ public final class TUI: Container {
             contentChanged = false
             let trace = RenderTrace()
             RenderTrace.active = trace
-            renderedLines = render(width: width)
+            renderedLines = renderComponents()
             RenderTrace.active = nil
             var origins = trace.origins
             if origins.count < renderedLines.count {
@@ -1227,7 +1240,32 @@ public final class TUI: Container {
             lineOrigins = LineOrigins(origins)
         } else {
             contentChanged = false
-            renderedLines = render(width: width)
+            renderedLines = renderComponents()
+        }
+        if let renderer = mainRenderer {
+            let prepared = renderer.prepareFrame(
+                renderedLines, width: width, height: height, useSystemCursor: useSystemCursor,
+                clearOnShrink: clearOnShrink && overlayStack.isEmpty,
+                composite: { lines, onHiddenImage in
+                    compositeOverlays(
+                        lines, termWidth: width, termHeight: height, lineOrigins: lineOrigins,
+                        onHiddenImage: onHiddenImage
+                    )
+                },
+                extractCursor: { lines in extractVisibleCursor(from: &lines, height: height) }
+            )
+            renderer.present(TuiRenderFrame(
+                lines: prepared.lines,
+                cursor: prepared.cursor,
+                width: width,
+                height: height,
+                clearOnShrink: clearOnShrink,
+                hasOverlayEntries: !overlayStack.isEmpty,
+                hasVisibleOverlay: hasOverlay(),
+                useSystemCursor: useSystemCursor,
+                lineOrigins: debugLineOrigins ? (lineOrigins?.values ?? []) : nil
+            ), prepared: prepared)
+            return
         }
         renderedLines = resolveFakeCursors(renderedLines, useSystemCursor: useSystemCursor)
         do {
@@ -1284,25 +1322,25 @@ public final class TUI: Container {
     }
 
     private func extractCursorPosition(from lines: [String], height: Int) -> (lines: [String], cursor: CursorPosition?) {
-        var cursor: CursorPosition?
         var cleaned = lines
-        let viewportTop = max(0, lines.count - max(0, height))
-        if !lines.isEmpty {
-            for row in stride(from: lines.count - 1, through: viewportTop, by: -1) {
-                if let range = cleaned[row].range(of: systemCursorMarker) {
-                    let prefix = String(cleaned[row][..<range.lowerBound])
-                    let col = visibleWidth(prefix)
-                    cursor = CursorPosition(row: row, col: col)
-                    cleaned[row] = cleaned[row].replacingOccurrences(of: systemCursorMarker, with: "")
-                    break
-                }
-            }
-        }
-
+        let cursor = extractVisibleCursor(from: &cleaned, height: height)
         for row in cleaned.indices where !isImageLine(cleaned[row]) {
             cleaned[row] = cleaned[row].replacingOccurrences(of: systemCursorMarker, with: "")
         }
         return (cleaned, cursor)
+    }
+
+    private func extractVisibleCursor(from lines: inout [String], height: Int) -> CursorPosition? {
+        let viewportTop = max(0, lines.count - max(0, height))
+        for row in (viewportTop..<lines.count).reversed() {
+            if let range = lines[row].range(of: systemCursorMarker) {
+                let prefix = String(lines[row][..<range.lowerBound])
+                let col = visibleWidth(prefix)
+                lines[row] = lines[row].replacingOccurrences(of: systemCursorMarker, with: "")
+                return CursorPosition(row: row, col: col)
+            }
+        }
+        return nil
     }
 
     private func matchRegex(_ pattern: String, in text: String) -> [String]? {

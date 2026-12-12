@@ -30,6 +30,8 @@ enum LayoutMouseDispatchContext {
 /// The last rendered parts and their concatenation for a vertical child list.
 @MainActor
 struct ChildLines {
+    @TaskLocal static var compareTerminalBytes = false
+
     let width: Int
     let children: [any Component]
     let parts: [[String]]
@@ -39,7 +41,7 @@ struct ChildLines {
 
 /// A retained Swift array keeps its buffer alive during this comparison. A cached
 /// child therefore needs one buffer comparison; fresh equal output needs N elements.
-private func sameLines(_ first: [String], _ second: [String]) -> Bool {
+private func sameLines(_ first: [String], _ second: [String], compareTerminalBytes: Bool) -> Bool {
     guard first.count == second.count else { return false }
     if first.isEmpty { return true }
     let sameStorage = first.withUnsafeBufferPointer { firstBuffer in
@@ -47,7 +49,8 @@ private func sameLines(_ first: [String], _ second: [String]) -> Bool {
             firstBuffer.baseAddress == secondBuffer.baseAddress
         }
     }
-    return sameStorage || first.elementsEqual(second)
+    if sameStorage { return true }
+    return compareTerminalBytes ? first.elementsEqual(second, by: terminalTextEquals) : first.elementsEqual(second)
 }
 
 @MainActor
@@ -56,10 +59,11 @@ func renderChildLines(
     render: (any Component) -> [String]
 ) -> ChildLines {
     let parts = children.map(render)
+    let compareTerminalBytes = ChildLines.compareTerminalBytes
     if let previous, previous.width == width, previous.children.count == children.count,
        children.indices.allSatisfy({ index in
            children[index] === previous.children[index]
-               && sameLines(parts[index], previous.parts[index])
+               && sameLines(parts[index], previous.parts[index], compareTerminalBytes: compareTerminalBytes)
        }) {
         return previous
     }

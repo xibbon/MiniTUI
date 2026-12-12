@@ -1,8 +1,10 @@
 import Foundation
 
 private let osc133ZonePrefix = try! NSRegularExpression(pattern: "^(?:\\x1B\\]133;[ABC](?:\\x07|\\x1B\\\\))+")
+private let mainScreenSegmentReset = "\u{001B}[0m" + osc8HyperlinkCloseBell
 
 private func stripLeadingPromptZones(_ line: String) -> String {
+    guard line.hasPrefix("\u{001B}]133;") else { return line }
     let range = NSRange(line.startIndex..<line.endIndex, in: line)
     guard let match = osc133ZonePrefix.firstMatch(in: line, range: range),
           let matchRange = Range(match.range, in: line) else { return line }
@@ -40,8 +42,12 @@ public final class MainScreenRenderer: TuiRenderer {
     private let logDirectory: String?
     private var onRenderFailure: () -> Void
     private var previousLines: [String] = []
+    private var previousRawLines: [String] = []
+    private var previousPureRows = 0
+    private var previousImageSources: [Int: String] = [:]
+    private var previousKittyRows: [Int: KittyImageHeader] = [:]
+    private var unknownRows: Set<Int> = []
     private var previousKittyImageIds: [UInt32] = []
-    private var previousResetSource: [String] = []
     private var previousWidth = 0
     private var previousHeight = 0
     private var cursorRow = 0
@@ -50,6 +56,7 @@ public final class MainScreenRenderer: TuiRenderer {
     private var lastSystemCursor: CursorPosition?
     private var maxLinesRendered = 0
     private var fullRedrawCount = 0
+    private(set) var preparedRowCount = 0
 
     /// Create a main-screen renderer for a terminal.
     public init(terminal: Terminal, logDirectory: String? = nil) {
@@ -84,11 +91,20 @@ public final class MainScreenRenderer: TuiRenderer {
 
     public func invalidateRenderState() {
         previousLines = []
+        invalidateRowReuse()
+        previousKittyRows = [:]
+        unknownRows = []
         previousWidth = -1
         previousHeight = -1
         cursorRow = 0
         hardwareCursorRow = 0
         previousViewportTop = 0
+    }
+
+    func invalidateRowReuse() {
+        previousRawLines = []
+        previousPureRows = 0
+        previousImageSources = [:]
     }
 
     public func invalidateCursorState() {
@@ -97,8 +113,10 @@ public final class MainScreenRenderer: TuiRenderer {
 
     public func clearRenderState() {
         previousLines = []
+        invalidateRowReuse()
         previousKittyImageIds = []
-        previousResetSource = []
+        previousKittyRows = [:]
+        unknownRows = []
         previousWidth = 0
         previousHeight = 0
         cursorRow = 0
@@ -111,12 +129,15 @@ public final class MainScreenRenderer: TuiRenderer {
     public func takeOverRenderState(from previous: any TuiRenderer) {
         guard let previous = previous as? MainScreenRenderer, previous !== self else { return }
 
-        previousLines = previous.previousLines.map { isImageLine($0) ? "" : $0 }
-        previousKittyImageIds = []
-        // Image lines were dropped, so their normalized source must not reuse them.
-        previousResetSource = previous.previousResetSource.enumerated().map { index, source in
-            index < previous.previousLines.count && isImageLine(previous.previousLines[index]) ? "" : source
+        previousLines = previous.previousLines
+        unknownRows = previous.unknownRows
+        for index in previousLines.indices where isImageLine(previousLines[index]) {
+            unknownRows.insert(index)
+            previousLines[index] = ""
         }
+        invalidateRowReuse()
+        previousKittyRows = [:]
+        previousKittyImageIds = []
         previousWidth = previous.previousWidth
         previousHeight = previous.previousHeight
         cursorRow = previous.cursorRow
@@ -126,11 +147,11 @@ public final class MainScreenRenderer: TuiRenderer {
         maxLinesRendered = previous.maxLinesRendered
     }
 
-    private func collectKittyImageIds(_ lines: [String]) -> [UInt32] {
+    private func collectKittyImageIds(_ rows: [Int: KittyImageHeader], in range: ClosedRange<Int>? = nil) -> [UInt32] {
         var seen: Set<UInt32> = []
         var ids: [UInt32] = []
-        for line in lines {
-            for id in parseKittyImageHeader(line)?.ids ?? [] where seen.insert(id).inserted {
+        for row in rows.keys.sorted() where range?.contains(row) ?? true {
+            for id in rows[row]!.ids where seen.insert(id).inserted {
                 ids.append(id)
             }
         }
@@ -141,8 +162,7 @@ public final class MainScreenRenderer: TuiRenderer {
         ids.map { deleteKittyImage(imageId: $0) }.joined()
     }
 
-    private func kittyReservedRows(_ lines: [String], at index: Int, through maxIndex: Int? = nil) -> Int {
-        let rows = parseKittyImageHeader(lines[index])?.rows ?? 1
+    private func kittyReservedRows(_ lines: [String], at index: Int, rows: Int, through maxIndex: Int? = nil) -> Int {
         guard rows > 1 else { return 1 }
         let limit = min(rows, (maxIndex ?? lines.count - 1) - index + 1, lines.count - index)
         guard limit > 1 else { return 1 }
@@ -155,12 +175,12 @@ public final class MainScreenRenderer: TuiRenderer {
         return reserved
     }
 
-    private func expandedKittyRange(first: Int, last: Int, newLines: [String]) -> (first: Int, last: Int) {
+    private func expandedKittyRange(first: Int, last: Int, prepared: PreparedFrame) -> (first: Int, last: Int) {
         var expandedFirst = first
         var expandedLast = last
-        for lines in [previousLines, newLines] {
-            for index in lines.indices where !(parseKittyImageHeader(lines[index])?.ids.isEmpty ?? true) {
-                let blockEnd = index + kittyReservedRows(lines, at: index) - 1
+        for (lines, rows) in [(previousLines, previousKittyRows), (prepared.lines, prepared.kittyRows)] {
+            for (index, header) in rows where !header.ids.isEmpty {
+                let blockEnd = index + kittyReservedRows(lines, at: index, rows: header.rows) - 1
                 if index >= first || (index <= last && blockEnd >= first) {
                     expandedFirst = min(expandedFirst, index)
                     expandedLast = max(expandedLast, blockEnd)
@@ -171,24 +191,106 @@ public final class MainScreenRenderer: TuiRenderer {
     }
 
     private func deleteChangedKittyImages(first: Int, last: Int) -> String {
-        guard first >= 0, last >= first, first < previousLines.count else { return "" }
-        var seen: Set<UInt32> = []
-        var ids: [UInt32] = []
-        for index in first...min(last, previousLines.count - 1) {
-            for id in parseKittyImageHeader(previousLines[index])?.ids ?? [] where seen.insert(id).inserted {
-                ids.append(id)
+        guard first >= 0, last >= first else { return "" }
+        return deleteKittyImages(collectKittyImageIds(previousKittyRows, in: first...last))
+    }
+
+    struct PreparedFrame {
+        var lines: [String]
+        var cursor: CursorPosition?
+        fileprivate var rawLines: [String] = []
+        fileprivate var pureRows = 0
+        fileprivate var imageSources: [Int: String] = [:]
+        fileprivate var kittyRows: [Int: KittyImageHeader] = [:]
+    }
+
+    func prepareFrame(
+        _ rawLines: [String], width: Int, height: Int, useSystemCursor: Bool, clearOnShrink: Bool,
+        composite: ([String], @escaping (Int) -> Void) -> [String],
+        extractCursor: (inout [String]) -> CursorPosition?
+    ) -> PreparedFrame {
+        preparedRowCount = 0
+        var pureRows = max(0, rawLines.count - max(0, height))
+        let canReuse = previousWidth == width && previousHeight == height && !(clearOnShrink && rawLines.count < maxLinesRendered)
+        let reuseEnd = canReuse ? min(pureRows, previousPureRows) : 0
+        var reused = Array(repeating: false, count: reuseEnd)
+        var lines = rawLines
+        for index in rawLines.indices {
+            let raw = rawLines[index]
+            if index < reuseEnd, terminalTextEquals(raw, previousRawLines[index]) {
+                reused[index] = true
+                // The overlay must see the image before tabs and prompt zones are normalized.
+                lines[index] = previousImageSources[index] ?? previousLines[index]
+            } else {
+                lines[index] = resolveFakeCursor(raw, useSystemCursor: useSystemCursor)
             }
         }
-        return deleteKittyImages(ids)
+        lines = composite(lines) { index in
+            pureRows = min(pureRows, index)
+        }
+        let cursor = useSystemCursor ? extractCursor(&lines) : nil
+        var prepared = PreparedFrame(lines: lines, cursor: cursor, rawLines: rawLines, pureRows: pureRows)
+
+        for index in lines.indices {
+            if index < reuseEnd, reused[index] {
+                if index < pureRows {
+                    if let source = previousImageSources[index] {
+                        prepared.lines[index] = previousLines[index]
+                        prepared.imageSources[index] = source
+                    }
+                    if let header = previousKittyRows[index] {
+                        prepared.kittyRows[index] = header
+                    }
+                    continue
+                }
+                // An overlay cut the prefix. An image is already in its composited form.
+                // Restore a text row's pre-compositing form before preparing it again.
+                if previousImageSources[index] == nil {
+                    prepared.lines[index] = resolveFakeCursor(rawLines[index], useSystemCursor: useSystemCursor)
+                }
+            }
+            prepareLine(at: index, in: &prepared, removeCursorMarker: true)
+        }
+        return prepared
+    }
+
+    private func prepareLine(at index: Int, in frame: inout PreparedFrame, removeCursorMarker: Bool) {
+        preparedRowCount += 1
+        let source = frame.lines[index]
+        let sourceIsImage = isImageLine(source)
+        let clean = removeCursorMarker && !sourceIsImage && source.contains(systemCursorMarker)
+            ? source.replacingOccurrences(of: systemCursorMarker, with: "") : source
+        let line = normalizeTerminalOutput(stripLeadingPromptZones(clean))
+        frame.lines[index] = line
+        if let header = parseKittyImageHeader(line) {
+            frame.kittyRows[index] = header
+        }
+        if index < frame.pureRows, sourceIsImage || isImageLine(line) {
+            frame.imageSources[index] = source
+        }
+    }
+
+    private func commitFrame(_ prepared: PreparedFrame) {
+        previousLines = prepared.lines
+        previousRawLines = prepared.rawLines
+        previousPureRows = prepared.pureRows
+        previousImageSources = prepared.imageSources
+        previousKittyRows = prepared.kittyRows
+        previousKittyImageIds = collectKittyImageIds(prepared.kittyRows)
+        unknownRows = []
     }
 
     public func present(_ frame: TuiRenderFrame) {
-        let normalizedLines = frame.lines.map { normalizeTerminalOutput(stripLeadingPromptZones($0)) }
-        let newLines = applyLineResets(
-            normalizedLines,
-            previousSource: previousResetSource,
-            previousLines: previousLines
-        )
+        preparedRowCount = 0
+        var prepared = PreparedFrame(lines: frame.lines, cursor: frame.cursor)
+        for index in frame.lines.indices {
+            prepareLine(at: index, in: &prepared, removeCursorMarker: false)
+        }
+        present(frame, prepared: prepared)
+    }
+
+    func present(_ frame: TuiRenderFrame, prepared: PreparedFrame) {
+        let newLines = prepared.lines
         let widthChanged = previousWidth != 0 && previousWidth != frame.width
         let heightChanged = previousHeight != 0 && previousHeight != frame.height
         let previousBufferLength = previousHeight > 0 ? previousViewportTop + previousHeight : frame.height
@@ -239,7 +341,8 @@ public final class MainScreenRenderer: TuiRenderer {
             while i < newLines.count {
                 if i > 0 { buffer += "\r\n" }
                 let line = newLines[i]
-                let reserved = isImageLine(line) ? kittyReservedRows(newLines, at: i) : 1
+                let isImage = isImageLine(line)
+                let reserved = kittyReservedRows(newLines, at: i, rows: prepared.kittyRows[i]?.rows ?? 1)
                 if reserved > 1 && reserved <= frame.height {
                     buffer += String(repeating: "\r\n", count: reserved - 1)
                     buffer += "\u{001B}[\(reserved - 1)A" + line + "\u{001B}[\(reserved - 1)B"
@@ -247,6 +350,7 @@ public final class MainScreenRenderer: TuiRenderer {
                     continue
                 }
                 buffer += line
+                if !isImage { buffer += mainScreenSegmentReset }
                 i += 1
             }
             buffer += "\u{001B}[?2026l"
@@ -258,9 +362,7 @@ public final class MainScreenRenderer: TuiRenderer {
             } else {
                 maxLinesRendered = max(maxLinesRendered, newLines.count)
             }
-            previousLines = newLines
-            previousKittyImageIds = collectKittyImageIds(newLines)
-            previousResetSource = normalizedLines
+            commitFrame(prepared)
             previousWidth = frame.width
             previousHeight = frame.height
             previousViewportTop = max(0, max(frame.height, newLines.count) - frame.height)
@@ -294,9 +396,8 @@ public final class MainScreenRenderer: TuiRenderer {
         var lastChanged = -1
         let maxLines = max(newLines.count, previousLines.count)
         for i in 0..<maxLines {
-            let oldLine = i < previousLines.count ? previousLines[i] : ""
-            let newLine = i < newLines.count ? newLines[i] : ""
-            if oldLine != newLine {
+            if i >= previousLines.count || i >= newLines.count || unknownRows.contains(i)
+                || !terminalTextEquals(previousLines[i], newLines[i]) {
                 if firstChanged == -1 {
                     firstChanged = i
                 }
@@ -304,12 +405,8 @@ public final class MainScreenRenderer: TuiRenderer {
             }
         }
         let appendedLines = newLines.count > previousLines.count
-        if appendedLines {
-            if firstChanged == -1 { firstChanged = previousLines.count }
-            lastChanged = newLines.count - 1
-        }
         if firstChanged != -1 {
-            let expanded = expandedKittyRange(first: firstChanged, last: lastChanged, newLines: newLines)
+            let expanded = expandedKittyRange(first: firstChanged, last: lastChanged, prepared: prepared)
             firstChanged = expanded.first
             lastChanged = expanded.last
         }
@@ -319,7 +416,7 @@ public final class MainScreenRenderer: TuiRenderer {
             if frame.useSystemCursor, frame.cursor != lastSystemCursor {
                 positionCursorIfNeeded(frame.cursor, frame: frame)
             }
-            previousResetSource = normalizedLines
+            commitFrame(prepared)
             previousHeight = frame.height
             previousViewportTop = prevViewportTop
             maxLinesRendered = max(maxLinesRendered, newLines.count)
@@ -364,9 +461,7 @@ public final class MainScreenRenderer: TuiRenderer {
                 cursorRow = targetRow
                 hardwareCursorRow = targetRow
             }
-            previousLines = newLines
-            previousKittyImageIds = collectKittyImageIds(newLines)
-            previousResetSource = normalizedLines
+            commitFrame(prepared)
             previousWidth = frame.width
             previousHeight = frame.height
             previousViewportTop = prevViewportTop
@@ -408,7 +503,8 @@ public final class MainScreenRenderer: TuiRenderer {
             while i <= renderEnd {
                 if i > firstChanged { buffer += "\r\n" }
                 let line = newLines[i]
-                let reserved = isImageLine(line) ? kittyReservedRows(newLines, at: i, through: renderEnd) : 1
+                let isImage = isImageLine(line)
+                let reserved = kittyReservedRows(newLines, at: i, rows: prepared.kittyRows[i]?.rows ?? 1, through: renderEnd)
                 if reserved > 1 {
                     // fd68df1cf: row reservation may scroll like any appended line.
                     if reserved > frame.height {
@@ -422,10 +518,11 @@ public final class MainScreenRenderer: TuiRenderer {
                     continue
                 }
                 buffer += "\u{001B}[2K"
-                if !isImageLine(line), visibleWidth(line) > frame.width {
+                if !isImage, visibleWidth(line) > frame.width {
                     reportOverlongLine(line, index: i, lines: newLines, frame: frame)
                 }
                 buffer += line
+                if !isImage { buffer += mainScreenSegmentReset }
                 i += 1
             }
         }
@@ -450,34 +547,11 @@ public final class MainScreenRenderer: TuiRenderer {
         cursorRow = max(0, newLines.count - 1)
         hardwareCursorRow = finalCursorRow
         previousViewportTop = max(prevViewportTop, finalCursorRow - frame.height + 1)
-        previousLines = newLines
-        previousKittyImageIds = collectKittyImageIds(newLines)
-        previousResetSource = normalizedLines
+        commitFrame(prepared)
         previousWidth = frame.width
         previousHeight = frame.height
         maxLinesRendered = max(maxLinesRendered, newLines.count)
         positionCursorIfNeeded(frame.cursor, frame: frame)
-    }
-
-    private func applyLineResets(
-        _ lines: [String],
-        previousSource: [String],
-        previousLines: [String]
-    ) -> [String] {
-        let reset = "\u{001B}[0m" + osc8HyperlinkCloseBell
-        var result = lines
-        let canReuse = !previousSource.isEmpty && previousSource.count == previousLines.count
-        for index in result.indices {
-            let line = result[index]
-            if canReuse, index < previousSource.count, previousSource[index] == line, index < previousLines.count {
-                result[index] = previousLines[index]
-                continue
-            }
-            if !isImageLine(line) {
-                result[index] = line + reset
-            }
-        }
-        return result
     }
 
     private func positionCursorIfNeeded(_ cursor: CursorPosition?, frame: TuiRenderFrame) {
@@ -545,7 +619,8 @@ public final class MainScreenRenderer: TuiRenderer {
         frame: TuiRenderFrame
     ) -> Never {
         let origin = frame.lineOrigins.flatMap { index < $0.count ? $0[index] : nil }
-        let crashLog = writeCrashDumpResult(line, index: index, lines: lines, frame: frame)
+        let outputLines = lines.map { isImageLine($0) ? $0 : $0 + mainScreenSegmentReset }
+        let crashLog = writeCrashDumpResult(outputLines[index], index: index, lines: outputLines, frame: frame)
 
         onRenderFailure()
 

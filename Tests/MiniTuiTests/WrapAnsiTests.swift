@@ -1,6 +1,21 @@
 import Testing
 import MiniTui
 
+@MainActor
+@Test("wraps, truncates and composites without splitting clusters")
+func greekAndCyrillicTextClusters() {
+    #expect(wrapTextWithAnsi("привет мир", width: 6) == ["привет", "мир"])
+    #expect(wrapTextWithAnsi("ае\u{0301}бвгд", width: 3) == ["ае\u{0301}б", "вгд"])
+    #expect(truncateToWidth("Ελληνικά κείμενο", maxWidth: 8, ellipsis: "…") == "Ελληνικ\u{1B}[0m…\u{1B}[0m")
+    #expect(truncateToWidth("ж\u{0483}ж\u{0483}ж\u{0483}", maxWidth: 2, ellipsis: "") == "ж\u{0483}ж\u{0483}\u{1B}[0m")
+    let segments = extractSegments("абв\u{0301}гдежз", beforeEnd: 2, afterStart: 5, afterLen: 3, strictAfter: true)
+    #expect(segments.before == "аб")
+    #expect(segments.beforeWidth == 2)
+    #expect(segments.after == "ежз")
+    #expect(segments.afterWidth == 3)
+    #expect(extractSegments("абв\u{0301}гд", beforeEnd: 3, afterStart: 4, afterLen: 2, strictAfter: true).before == "абв\u{0301}")
+}
+
 @Test("handles LF CRLF and CR line endings")
 func handlesAllLineEndings() {
     #expect(wrapTextWithAnsi("first\nsecond\r\nthird\rfourth", width: 80) == [

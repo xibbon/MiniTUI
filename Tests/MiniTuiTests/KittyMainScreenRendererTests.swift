@@ -168,4 +168,88 @@ struct KittyMainScreenRendererTests {
         replacement.present(frame([sequence]))
         #expect(terminal.writes.joined().contains(sequence))
     }
+
+    @Test("draws an image above the screen again after an overlay that registered a taller image hid it")
+    func tallerOverlayRegistrationRestoresImage() async {
+        let terminal = KittyRecordingTerminal()
+        terminal.rows = 5
+        let tui = TUI(terminal: terminal)
+        let component = TestComponent()
+        let reach = getMaxKittyImageRows() + 3
+        let sequence = image(id: 93, rows: reach)
+        component.lines = (0..<max(30, reach + 5)).map { "Line \($0)" }
+        component.lines[component.lines.count - terminal.rows - (reach - 1)] = sequence
+        tui.addChild(component)
+        tui.start()
+        defer { tui.stop() }
+        await tui.waitForRender()
+
+        let overlay = KittyMetadataOverlay(rows: reach)
+        let handle = tui.showOverlay(overlay, options: .init(width: .absolute(10), anchor: .topLeft))
+        terminal.writes.removeAll()
+        await tui.waitForRender()
+        #expect(terminal.writes.joined().contains(deleteKittyImage(imageId: 93)))
+        #expect(!terminal.writes.joined().contains(sequence))
+
+        terminal.writes.removeAll()
+        handle.hide()
+        await tui.waitForRender()
+        #expect(terminal.writes.joined().contains(sequence))
+    }
+
+    @Test("redraws former image rows after restoring render state, also when they became empty")
+    func takeoverClearsEmptyFormerImageRow() {
+        let terminal = KittyRecordingTerminal()
+        terminal.rows = 5
+        let first = MainScreenRenderer(terminal: terminal)
+        first.present(frame(["top", image(id: 95, rows: 1)], height: 5))
+        first.stop(preserveScreen: true)
+
+        let second = MainScreenRenderer(terminal: terminal)
+        second.takeOverRenderState(from: first)
+        terminal.writes.removeAll()
+        second.present(frame(["top", ""], height: 5))
+        #expect(terminal.writes.joined().contains("\u{1B}[2K"))
+    }
+
+    @Test("deletes images of reused rows above the screen during full redraws")
+    func fullRedrawDeletesReusedAboveScreenImage() async {
+        let terminal = KittyRecordingTerminal()
+        terminal.rows = 5
+        let tui = TUI(terminal: terminal)
+        let renderer = MainScreenRenderer(terminal: terminal)
+        tui.registerRenderer(renderer)
+        tui.switchRenderer(to: .mainScreen)
+        let component = TestComponent()
+        component.lines = [image(id: 91, rows: 1)] + (0..<10).map { "Line \($0)" }
+        tui.addChild(component)
+        tui.start()
+        defer { tui.stop() }
+        await tui.waitForRender()
+
+        component.lines[10] = "Status"
+        tui.requestRender()
+        await tui.waitForRender()
+        #expect(renderer.preparedRowCount == 5)
+
+        terminal.writes.removeAll()
+        terminal.columns = 50
+        tui.requestRender()
+        await tui.waitForRender()
+        #expect(renderer.preparedRowCount == 11)
+        #expect(terminal.writes.joined().contains(deleteKittyImage(imageId: 91)))
+    }
+}
+
+private final class KittyMetadataOverlay: Component {
+    let rows: Int
+
+    init(rows: Int) {
+        self.rows = rows
+    }
+
+    func render(width: Int) -> [String] {
+        registerKittyImageMetadata(imageID: 94, columns: 2, rows: rows, widthPx: 20, heightPx: 20)
+        return ["OVERLAY"]
+    }
 }

@@ -8,7 +8,7 @@ private enum ReferenceSegmentType {
 }
 
 /// Wrap text to a target width while preserving ANSI escape sequences.
-private func referenceWrapTextWithAnsi(_ text: String, width: Int) -> [String] {
+func referenceWrapTextWithAnsi(_ text: String, width: Int) -> [String] {
     guard !text.isEmpty else { return [""] }
 
     let normalizedLineEndings = text

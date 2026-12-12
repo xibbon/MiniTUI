@@ -1,5 +1,6 @@
+import Foundation
 import Testing
-import MiniTui
+@testable import MiniTui
 
 final class TestComponent: Component {
     var lines: [String] = []
@@ -211,4 +212,125 @@ func tuiRenderContentToEmptyToContent() async {
     #expect(viewport[1].contains("New Line 1"))
 
     tui.stop()
+}
+
+@MainActor
+@Test("prepares only changed rows and the bottom screen")
+func tuiReusesRowsAboveScreen() async {
+    let terminal = VirtualTerminal(columns: 20, rows: 5)
+    let tui = TUI(terminal: terminal)
+    let renderer = MainScreenRenderer(terminal: terminal)
+    tui.registerRenderer(renderer)
+    tui.switchRenderer(to: .mainScreen)
+    let component = TestComponent()
+    component.lines = (0..<30).map { "Line \($0)" }
+    tui.addChild(component)
+    tui.start()
+    defer { tui.stop() }
+    await terminal.waitForRender(tui)
+    #expect(terminal.getViewport() == ["Line 25", "Line 26", "Line 27", "Line 28", "Line 29"])
+
+    terminal.writes.removeAll()
+    component.lines[29] = "Status"
+    await renderAndFlush(tui, terminal, force: false)
+    #expect(renderer.preparedRowCount == 5)
+    #expect(terminal.writes.joined() == "\u{1B}[?2026h\r\u{1B}[2KStatus\u{1B}[0m\u{1B}]8;;\u{07}\u{1B}[?2026l")
+
+    terminal.writes.removeAll()
+    component.lines[0] = "Changed 0"
+    await renderAndFlush(tui, terminal, force: false)
+    #expect(renderer.preparedRowCount == 6)
+    #expect(terminal.writes.joined().contains("Changed 0"))
+}
+
+@MainActor
+@Test("clears a removed trailing empty line and appends after it")
+func tuiClearsRemovedEmptyRow() async {
+    let terminal = VirtualTerminal(columns: 20, rows: 5)
+    let tui = TUI(terminal: terminal)
+    let component = TestComponent()
+    component.lines = ["top", "a", ""]
+    tui.addChild(component)
+    tui.start()
+    defer { tui.stop() }
+    await terminal.waitForRender(tui)
+    #expect(terminal.getViewport() == ["top", "a", "", "", ""])
+
+    terminal.writes.removeAll()
+    component.lines = ["top", "a"]
+    await renderAndFlush(tui, terminal, force: false)
+    #expect(terminal.writes.joined().contains("\u{1B}[2K"))
+    terminal.writes.removeAll()
+    component.lines.append("b")
+    await renderAndFlush(tui, terminal, force: false)
+    #expect(terminal.writes.joined() == "\u{1B}[?2026h\r\n\u{1B}[2Kb\u{1B}[0m\u{1B}]8;;\u{07}\u{1B}[?2026l")
+}
+
+@MainActor
+@Test("resolves fake cursors above the screen again when the hardware cursor setting changes")
+func tuiInvalidatesAboveScreenFakeCursor() async {
+    let terminal = VirtualTerminal(columns: 20, rows: 5)
+    let tui = TUI(terminal: terminal)
+    let input = Input()
+    input.setValue("abc")
+    input.handleInput("\u{01}")
+    let filler = TestComponent()
+    filler.lines = (0..<10).map { "Line \($0)" }
+    tui.addChild(input)
+    tui.addChild(filler)
+    tui.setFocus(input)
+    tui.start()
+    defer { tui.stop() }
+    await terminal.waitForRender(tui)
+    #expect(terminal.writes.joined().contains("\u{1B}[7m"))
+
+    terminal.writes.removeAll()
+    tui.useSystemCursor = true
+    await renderAndFlush(tui, terminal, force: false)
+    let output = terminal.writes.joined()
+    #expect(output.contains("> abc"))
+    #expect(!output.contains("\u{1B}[7m"))
+}
+
+@MainActor
+@Test("restores the rows an overlay covered once it closes")
+func tuiRestoresOverlayTextRows() async {
+    let terminal = VirtualTerminal(columns: 20, rows: 5)
+    let tui = TUI(terminal: terminal)
+    let component = TestComponent()
+    component.lines = (0..<30).map { "Line \($0)" }
+    tui.addChild(component)
+    tui.start()
+    defer { tui.stop() }
+    await terminal.waitForRender(tui)
+    #expect(terminal.getViewport() == ["Line 25", "Line 26", "Line 27", "Line 28", "Line 29"])
+
+    let overlay = TestComponent()
+    overlay.lines = ["OVERLAY"]
+    let handle = tui.showOverlay(overlay, options: .init(width: .absolute(10), anchor: .topLeft))
+    await terminal.waitForRender(tui)
+    #expect(terminal.writes.joined().contains("OVERLAY"))
+
+    terminal.writes.removeAll()
+    handle.hide()
+    await terminal.waitForRender(tui)
+    #expect(terminal.writes.joined() == "\u{1B}[?2026h\r\u{1B}[2KLine 25\u{1B}[0m\u{1B}]8;;\u{07}\u{1B}[?2026l")
+}
+
+@MainActor
+@Test("redraws canonically equivalent terminal text when its UTF-8 bytes change")
+func tuiComparesRowsExactly() async {
+    let terminal = VirtualTerminal(columns: 20, rows: 5)
+    let tui = TUI(terminal: terminal)
+    let component = TestComponent()
+    component.lines = ["café"] + (0..<10).map { "Line \($0)" }
+    tui.addChild(component)
+    tui.start()
+    defer { tui.stop() }
+    await terminal.waitForRender(tui)
+
+    terminal.writes.removeAll()
+    component.lines[0] = "cafe\u{0301}"
+    await renderAndFlush(tui, terminal, force: false)
+    #expect(terminal.writes.joined().range(of: component.lines[0] + "\u{1B}[0m", options: .literal) != nil)
 }

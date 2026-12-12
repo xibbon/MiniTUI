@@ -374,6 +374,62 @@ func mt2RenderHelperDifferential() {
     #expect(differences == 0)
 }
 
+@Test("standalone text clusters match the previous output and widths")
+func standaloneClusterOutputParity() async {
+    // The tag's eligible code points with the exclusions split out.
+    let ranges: [ClosedRange<UInt32>] = [
+        0x20...0x7E, 0xA0...0xAC, 0xAE...0x2FF,
+        0x370...0x482, 0x48A...0x52F,
+        0x2010...0x2027, 0x202F...0x205F, 0x2070...0x20CF, 0x2100...0x2BFF,
+        0x3040...0x3096, 0x30A0...0x30FF, 0x4E00...0x9FFF, 0xFF01...0xFF60
+    ]
+    let contexts = [
+        ("", ""), ("\u{0301}", ""), ("", "\u{0301}"),
+        ("\u{200D}", ""), ("", "\u{200D}"),
+        ("\u{FE0F}", ""), ("", "\u{FE0F}"),
+        ("\u{1B}[31m", "\u{1B}[39m"), ("\t", "\t")
+    ]
+    for range in ranges {
+        for value in range {
+            let scalar = String(Unicode.Scalar(value)!)
+            let samples = contexts.map { prefix, suffix in
+                let text = prefix + scalar + suffix
+                return (text: text + "abcde", limit: visibleWidth(text) + 1)
+            }
+            for (sample, limit) in samples {
+                let wrap = wrapTextWithAnsi(sample, width: 2)
+                let expectedWrap = referenceWrapTextWithAnsi(sample, width: 2)
+                let truncation = truncateToWidth(sample, maxWidth: limit, ellipsis: "")
+                let expectedTruncation = referenceTruncateToWidth(sample, maxWidth: limit, ellipsis: "")
+                guard wrap.count == expectedWrap.count,
+                      zip(wrap, expectedWrap).allSatisfy({ $0.utf8.elementsEqual($1.utf8) }),
+                      truncation.utf8.elementsEqual(expectedTruncation.utf8) else {
+                    Issue.record("Wrap or truncation differs at U+\(String(value, radix: 16)) in \(String(reflecting: sample))")
+                    return
+                }
+            }
+            // Only the overlay API needs the main actor. Check one scalar per visit.
+            let overlayMismatch: String? = await MainActor.run {
+                let lone = extractSegments(scalar, beforeEnd: 3, afterStart: 3, afterLen: 0)
+                if !lone.before.utf8.elementsEqual(scalar.utf8) || lone.beforeWidth != visibleWidth(scalar) {
+                    return scalar
+                }
+                return samples.first { sample, limit in
+                    let segments = extractSegments(sample, beforeEnd: limit, afterStart: limit, afterLen: 2, strictAfter: true)
+                    let expected = referenceExtractSegments(sample, beforeEnd: limit, afterStart: limit, afterLen: 2, strictAfter: true)
+                    return !segments.before.utf8.elementsEqual(expected.before.utf8)
+                        || !segments.after.utf8.elementsEqual(expected.after.utf8)
+                        || segments.beforeWidth != expected.beforeWidth || segments.afterWidth != expected.afterWidth
+                }?.text
+            }
+            if let overlayMismatch {
+                Issue.record("Overlay extraction differs at U+\(String(value, radix: 16)) in \(String(reflecting: overlayMismatch))")
+                return
+            }
+        }
+    }
+}
+
 private func referenceStripLeadingOSC133Zones(_ line: String) -> String {
     var result = line
     while let ansi = extractAnsiCode(result, at: 0) {

@@ -1,5 +1,19 @@
 import Foundation
 
+// Canonically equivalent strings can have different bytes on the terminal.
+func terminalTextEquals(_ left: String, _ right: String) -> Bool {
+    let leftBytes = left.utf8
+    let rightBytes = right.utf8
+    let equal = leftBytes.withContiguousStorageIfAvailable { left in
+        rightBytes.withContiguousStorageIfAvailable { right in
+            guard left.count == right.count else { return false }
+            guard let leftStart = left.baseAddress, let rightStart = right.baseAddress else { return left.isEmpty }
+            return leftStart == rightStart || memcmp(leftStart, rightStart, left.count) == 0
+        }
+    }
+    return (equal ?? nil) ?? leftBytes.elementsEqual(rightBytes)
+}
+
 extension String {
     func index(at offset: Int) -> Index {
         let clamped = max(0, min(offset, count))

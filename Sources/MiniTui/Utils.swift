@@ -242,6 +242,22 @@ func graphemeWidth(_ grapheme: Character) -> Int {
     return width
 }
 
+private func standaloneCharacterWidth(_ character: Character) -> Int? {
+    // Swift finds the cluster boundary first. A mark or joiner in the cluster
+    // keeps the full Unicode width calculation even when its base is standalone.
+    var scalars = character.unicodeScalars.makeIterator()
+    guard let scalar = scalars.next(), scalars.next() == nil else { return nil }
+    let value = scalar.value
+    if (0x20...0x7E).contains(value) { return 1 }
+    if (0x0370...0x052F).contains(value) {
+        return (0x0483...0x0489).contains(value) ? nil : 1
+    }
+    guard isStandaloneSliceScalar(value) else { return nil }
+    if isTerminalSpacingMark(scalar) { return 1 }
+    if isNonPrintingScalar(scalar) { return 0 }
+    return scalar.properties.isEmojiPresentation ? 2 : eastAsianWidth(scalar)
+}
+
 private func isZeroWidthScalar(_ scalar: Unicode.Scalar) -> Bool {
     isNonPrintingScalar(scalar)
 }
@@ -484,7 +500,7 @@ private func breakLongWord(_ word: String, width: Int, tracker: AnsiCodeTracker,
     var currentLine = tracker.getActiveCodes()
     var currentWidth = 0
 
-    var segments: [(type: SegmentType, value: String)] = []
+    var segments: [WrapSegment] = []
     let boundaries = Array(word.indices) + [word.endIndex]
     var i = 0
     let length = boundaries.count - 1
@@ -493,7 +509,7 @@ private func breakLongWord(_ word: String, width: Int, tracker: AnsiCodeTracker,
     while i < length {
         scanCount += 1
         if let range = ansiCodeRange(in: word, at: boundaries[i], scanState: &scanState) {
-            segments.append((.ansi, String(word[range])))
+            segments.append(.ansi(String(word[range])))
             i += word.distance(from: range.lowerBound, to: range.upperBound)
             continue
         }
@@ -509,23 +525,19 @@ private func breakLongWord(_ word: String, width: Int, tracker: AnsiCodeTracker,
 
         let textPortion = word[boundaries[i]..<boundaries[end]]
         for character in textPortion {
-            segments.append((.grapheme, String(character)))
+            segments.append(.grapheme(character))
         }
         i = end
     }
     scanCount += length + scanState.visited + segments.count
 
     for segment in segments {
-        switch segment.type {
-        case .ansi:
-            currentLine += segment.value
-            tracker.process(segment.value)
-        case .grapheme:
-            let grapheme = segment.value
-            if grapheme.isEmpty {
-                continue
-            }
-            let graphemeWidth = visibleWidth(grapheme)
+        switch segment {
+        case .ansi(let code):
+            currentLine += code
+            tracker.process(code)
+        case .grapheme(let grapheme):
+            let graphemeWidth = standaloneCharacterWidth(grapheme) ?? visibleWidth(String(grapheme))
             if currentWidth + graphemeWidth > width {
                 let lineEndReset = tracker.getLineEndReset()
                 if !lineEndReset.isEmpty {
@@ -536,7 +548,7 @@ private func breakLongWord(_ word: String, width: Int, tracker: AnsiCodeTracker,
                 currentWidth = 0
             }
 
-            currentLine += grapheme
+            currentLine.append(grapheme)
             currentWidth += graphemeWidth
         }
     }
@@ -618,7 +630,7 @@ public func truncateToWidth(_ text: String, maxWidth: Int, ellipsis: String = ".
 
     if !hasAnsi && !hasTabs {
         for character in text {
-            let width = graphemeWidth(character)
+            let width = standaloneCharacterWidth(character) ?? graphemeWidth(character)
             if keepContiguousPrefix, keptWidth + width <= targetWidth {
                 result.append(character)
                 keptWidth += width
@@ -644,7 +656,7 @@ public func truncateToWidth(_ text: String, maxWidth: Int, ellipsis: String = ".
             }
 
             let character = text[cursor]
-            let width = character == "\t" ? 3 : graphemeWidth(character)
+            let width = standaloneCharacterWidth(character) ?? graphemeWidth(character)
 
             if keepContiguousPrefix, keptWidth + width <= targetWidth {
                 if !pendingAnsi.isEmpty {
@@ -715,7 +727,7 @@ private func truncateFragmentToWidth(_ text: String, maxWidth: Int) -> (text: St
         }
 
         let character = text[cursor]
-        let characterWidth = character == "\t" ? 3 : graphemeWidth(character)
+        let characterWidth = standaloneCharacterWidth(character) ?? graphemeWidth(character)
         if width + characterWidth > maxWidth {
             break
         }
@@ -1031,7 +1043,7 @@ public func extractSegments(
 
         let textPortion = line[index..<textEnd]
         for grapheme in textPortion {
-            let w = visibleWidth(String(grapheme))
+            let w = standaloneCharacterWidth(grapheme) ?? visibleWidth(String(grapheme))
 
             if currentCol < beforeEnd {
                 if !pendingAnsiBefore.isEmpty {
@@ -1065,9 +1077,9 @@ public func extractSegments(
     return (before, beforeWidth, after, afterWidth)
 }
 
-private enum SegmentType {
-    case ansi
-    case grapheme
+private enum WrapSegment {
+    case ansi(String)
+    case grapheme(Character)
 }
 
 func trimTrailingSpaces(_ text: String) -> String {
