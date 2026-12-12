@@ -120,35 +120,42 @@ private final class VisibleWidthCache: Sendable {
 public func visibleWidth(_ str: String) -> Int {
     guard !str.isEmpty else { return 0 }
 
-    // Styled ASCII lines use this path without a copy or grapheme scan.
-    var asciiWidth = 0
-    var asciiIndex = str.startIndex
+    // Styled ASCII and framed lines avoid a copy, cache lookup, and width classification.
+    var simpleWidth = 0
+    var index = str.startIndex
     var scanState = AnsiScanState()
-    var isAscii = true
-    while asciiIndex < str.endIndex {
-        let character = str[asciiIndex]
-        if character == "\u{001B}", let range = ansiCodeRange(in: str, at: asciiIndex, scanState: &scanState) {
-            asciiIndex = range.upperBound
+    var isSimple = true
+    while index < str.endIndex {
+        let character = str[index]
+        if character == "\u{001B}", let range = ansiCodeRange(in: str, at: index, scanState: &scanState) {
+            index = range.upperBound
             continue
         }
         if character == "\t" {
-            asciiWidth += 3
+            simpleWidth += 3
         } else if let scalar = character.unicodeScalars.first,
                   character.unicodeScalars.count == 1,
-                  scalar.value >= 0x20, scalar.value <= 0x7E {
-            asciiWidth += 1
+                  (0x20...0x7E).contains(scalar.value) || (0x2500...0x259F).contains(scalar.value) {
+            simpleWidth += 1
         } else {
-            isAscii = false
+            isSimple = false
             break
         }
-        asciiIndex = str.index(after: asciiIndex)
+        index = str.index(after: index)
     }
-    if isAscii { return asciiWidth }
+    if isSimple { return simpleWidth }
 
     if let cached = visibleWidthCache.get(str) {
         return cached
     }
 
+    let width = generalVisibleWidth(str)
+    visibleWidthCache.set(str, value: width)
+    return width
+}
+
+/// Measure the normalized text with the general Unicode width rules.
+func generalVisibleWidth(_ str: String) -> Int {
     var clean = str.replacingOccurrences(of: "\t", with: "   ")
     if clean.contains(ansiEscape) {
         clean = stripAnsiCodes(clean)
@@ -159,7 +166,6 @@ public func visibleWidth(_ str: String) -> Int {
         width += graphemeWidth(character)
     }
 
-    visibleWidthCache.set(str, value: width)
     return width
 }
 

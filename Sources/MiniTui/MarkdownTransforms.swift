@@ -241,10 +241,16 @@ private func transformMarkdownLatexResult(_ source: String, width: Int, protectR
     var openFence: MarkdownFence?
     var rawDisplayMath: [String: MarkdownDisplayMath] = [:]
     var markerIndex = 0
+    // Find literal placeholders once so each new display span can check for collisions.
+    let sourceMarkers: Set<String> = if protectRaw, source.contains("\u{E000}") {
+        Set(source.matches(of: /\u{E000}MiniTuiMath[0-9]+\u{E001}/).map { String($0.output) })
+    } else {
+        []
+    }
 
     func protectDisplay(_ raw: String, _ rendered: String?) -> String {
         var marker = "\u{E000}MiniTuiMath\(markerIndex)\u{E001}"
-        while source.contains(marker) {
+        while sourceMarkers.contains(marker) {
             markerIndex += 1
             marker = "\u{E000}MiniTuiMath\(markerIndex)\u{E001}"
         }
@@ -255,14 +261,7 @@ private func transformMarkdownLatexResult(_ source: String, width: Int, protectR
 
     func rawFallback(_ raw: String) -> String {
         guard protectRaw else { return raw }
-        var marker = "\u{E000}MiniTuiMath\(markerIndex)\u{E001}"
-        while source.contains(marker) {
-            markerIndex += 1
-            marker = "\u{E000}MiniTuiMath\(markerIndex)\u{E001}"
-        }
-        rawDisplayMath[marker] = MarkdownDisplayMath(raw: raw, rendered: nil)
-        markerIndex += 1
-        return marker
+        return protectDisplay(raw, nil)
     }
 
     func flushPending() {
