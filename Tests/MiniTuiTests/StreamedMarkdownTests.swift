@@ -22,11 +22,19 @@ struct StreamedMarkdownTests {
         let literalMarkers = "Literal \u{E000}MiniTuiMath0\u{E001} and \u{E000}MiniTuiMath1\u{E001}\u{0301}.\n\n$$\nx^2\n$$\n\n"
             + "Later \u{E000}MiniTuiMath2\u{E001}.\n\n$$\ny^2\n$$\n"
         let transformed = transformMarkdownLatexForRendering(literalMarkers, width: width - 2)
-        #expect(Set(transformed.rawDisplayMath.keys) == ["\u{E000}MiniTuiMath1\u{E001}", "\u{E000}MiniTuiMath3\u{E001}"])
+        #expect(Set(transformed.rawDisplayMath.keys) == ["\u{E000}MiniTuiMath3\u{E001}", "\u{E000}MiniTuiMath4\u{E001}"])
 
         func component(_ source: String) -> Markdown {
             Markdown(source, paddingX: 1, paddingY: 0, theme: defaultMarkdownTheme, options: options)
         }
+
+        // A literal placeholder before a spacing mark is still a placeholder for the renderer's
+        // literal search, so the display span must not reuse its number.
+        let spacingMark = "\u{E000}MiniTuiMath0\u{E001}\u{093E} text\n\n$$\nx^2\n$$\n"
+        let marked = transformMarkdownLatexForRendering(spacingMark, width: width - 2)
+        #expect(Set(marked.rawDisplayMath.keys) == ["\u{E000}MiniTuiMath1\u{E001}"])
+        let firstParagraph = component(spacingMark).render(width: width).first ?? ""
+        #expect(firstParagraph.contains("MiniTuiMath0") && !firstParagraph.contains("²") && !firstParagraph.contains("^"))
 
         for source in taggedSources + [literalMarkers] {
             let units = Array(source.utf16)

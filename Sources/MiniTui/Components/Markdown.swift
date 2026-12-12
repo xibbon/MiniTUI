@@ -270,7 +270,7 @@ public final class Markdown: Component {
                          nextKind: index + 1 < blocks.count ? String(describing: type(of: blocks[index + 1])) : "",
                          width: contentWidth)
             }
-            let hasRawMath = key?.source.contains("\u{E000}MiniTuiMath") == true
+            let hasRawMath = key?.source.range(of: "\u{E000}MiniTuiMath", options: .literal) != nil
             let lines = key.flatMap { hasReferenceDefinitions || hasRawMath ? nil : previousBlocks[$0] }
                 ?? renderBlock(block, width: contentWidth)
             if let key, !hasReferenceDefinitions, !hasRawMath, nextBlocks.count < 128 {
@@ -765,7 +765,7 @@ public final class Markdown: Component {
             let renderedText = options.preserveBackslashEscapes
                 ? sourceText(for: markup) ?? text
                 : text
-            if !rawDisplayMath.isEmpty, renderedText.contains("\u{E000}MiniTuiMath") {
+            if !rawDisplayMath.isEmpty, renderedText.range(of: "\u{E000}MiniTuiMath", options: .literal) != nil {
                 return renderTextWithDisplayMath(renderedText, context: context)
             }
             return renderingLink ? applyTextWithNewlines(renderedText, context: context)
@@ -780,8 +780,8 @@ public final class Markdown: Component {
     private func renderTextWithDisplayMath(_ text: String, context: InlineStyleContext) -> String {
         var output = ""
         var remaining = Substring(text)
-        while let start = remaining.range(of: "\u{E000}MiniTuiMath"),
-              let end = remaining[start.upperBound...].range(of: "\u{E001}") {
+        while let start = remaining.range(of: "\u{E000}MiniTuiMath", options: .literal),
+              let end = remaining[start.upperBound...].range(of: "\u{E001}", options: .literal) {
             let marker = String(remaining[start.lowerBound..<end.upperBound])
             let before = String(remaining[..<start.lowerBound])
             if !before.isEmpty {

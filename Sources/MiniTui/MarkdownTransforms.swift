@@ -242,8 +242,9 @@ private func transformMarkdownLatexResult(_ source: String, width: Int, protectR
     var rawDisplayMath: [String: MarkdownDisplayMath] = [:]
     var markerIndex = 0
     // Find literal placeholders once so each new display span can check for collisions.
-    let sourceMarkers: Set<String> = if protectRaw, source.contains("\u{E000}") {
-        Set(source.matches(of: /\u{E000}MiniTuiMath[0-9]+\u{E001}/).map { String($0.output) })
+    // Scalar rules here and literal searches in the renderer: one match rule in the two places.
+    let sourceMarkers: Set<String> = if protectRaw, source.unicodeScalars.contains("\u{E000}") {
+        Set(source.matches(of: /\u{E000}MiniTuiMath[0-9]+\u{E001}/.matchingSemantics(.unicodeScalar)).map { String($0.output) })
     } else {
         []
     }
