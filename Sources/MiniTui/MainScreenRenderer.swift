@@ -573,12 +573,13 @@ public final class MainScreenRenderer: TuiRenderer {
         lastSystemCursor = cursor
     }
 
-    @discardableResult
-    func writeCrashDump(_ line: String, index: Int, lines: [String], frame: TuiRenderFrame) -> URL {
-        writeCrashDumpResult(line, index: index, lines: lines, frame: frame).url
-    }
-
-    func writeCrashDumpResult(_ line: String, index: Int, lines: [String], frame: TuiRenderFrame) -> (url: URL, status: String) {
+    func writeCrashDumpResult(
+        _ line: String, index: Int, lines: [String], frame: TuiRenderFrame,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> (url: URL?, status: String) {
+        guard environment["PI_TUI_CRASH_LOG"] == "1" else {
+            return (nil, "Set PI_TUI_CRASH_LOG=1 to save the rendered screen on a width error.")
+        }
         let origin = frame.lineOrigins.flatMap { index < $0.count ? $0[index] : nil }
         let crashLogPath = crashLogURL
         let formatter = ISO8601DateFormatter()
@@ -592,7 +593,8 @@ public final class MainScreenRenderer: TuiRenderer {
         }
         crashLines.append("")
         crashLines.append("=== All rendered lines ===")
-        crashLines.append(contentsOf: lines.enumerated().map { lineIndex, value in
+        crashLines.append(contentsOf: lines.enumerated().map { lineIndex, rawLine in
+            let value = isImageLine(rawLine) ? rawLine : rawLine + mainScreenSegmentReset
             if let origins = frame.lineOrigins, lineIndex < origins.count {
                 return "[\(lineIndex)] (w=\(visibleWidth(value))) [\(origins[lineIndex])] \(value)"
             }
@@ -619,8 +621,7 @@ public final class MainScreenRenderer: TuiRenderer {
         frame: TuiRenderFrame
     ) -> Never {
         let origin = frame.lineOrigins.flatMap { index < $0.count ? $0[index] : nil }
-        let outputLines = lines.map { isImageLine($0) ? $0 : $0 + mainScreenSegmentReset }
-        let crashLog = writeCrashDumpResult(outputLines[index], index: index, lines: outputLines, frame: frame)
+        let crashLog = writeCrashDumpResult(line, index: index, lines: lines, frame: frame)
 
         onRenderFailure()
 
@@ -637,7 +638,7 @@ public final class MainScreenRenderer: TuiRenderer {
         errorLines.append(crashLog.status)
         let errorMessage = errorLines.joined(separator: "\n")
         // Internal component contract violation: renderers must not emit lines wider
-        // than the terminal. Crash after writing a debug log.
+        // than the terminal.
         fatalError(errorMessage)
     }
 

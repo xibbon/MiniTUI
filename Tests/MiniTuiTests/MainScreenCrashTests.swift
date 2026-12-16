@@ -3,6 +3,23 @@ import Testing
 @testable import MiniTui
 
 @MainActor
+@Test("width errors do not save the screen without explicit permission")
+func crashDumpDisabledByDefault() {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("mt1-crash-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let renderer = MainScreenRenderer(terminal: VirtualTerminal(columns: 40, rows: 10), logDirectory: root.path)
+    let frame = TuiRenderFrame(lines: ["private text"], cursor: nil, width: 4, height: 10, clearOnShrink: false,
+        hasOverlayEntries: false, hasVisibleOverlay: false, useSystemCursor: false)
+    for environment in [[:], ["PI_TUI_CRASH_LOG": "0"], ["PI_TUI_DEBUG_REDRAW": "1"]] {
+        let result = renderer.writeCrashDumpResult(frame.lines[0], index: 0, lines: frame.lines, frame: frame,
+            environment: environment)
+        #expect(result.url == nil)
+        #expect(result.status.contains("PI_TUI_CRASH_LOG=1"))
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+    }
+}
+
+@MainActor
 @Test("reports the width error when the crash dump cannot be written")
 func crashDumpWriteFailureStatus() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("mt1-crash-\(UUID())")
@@ -15,8 +32,10 @@ func crashDumpWriteFailureStatus() throws {
     let frame = TuiRenderFrame(lines: [String(repeating: "x", count: 60)], cursor: nil,
         width: 40, height: 10, clearOnShrink: false, hasOverlayEntries: false,
         hasVisibleOverlay: false, useSystemCursor: false)
-    let result = renderer.writeCrashDumpResult(frame.lines[0], index: 0, lines: frame.lines, frame: frame)
-    #expect(result.status.hasPrefix("Could not write debug log to \(result.url.path): "))
+    let result = renderer.writeCrashDumpResult(frame.lines[0], index: 0, lines: frame.lines, frame: frame,
+        environment: ["PI_TUI_CRASH_LOG": "1"])
+    let url = try #require(result.url)
+    #expect(result.status.hasPrefix("Could not write debug log to \(url.path): "))
     #expect(!result.status.contains("Debug log written to:"))
 }
 
@@ -31,6 +50,7 @@ func crashDumpFailureRestoresTerminal() async throws {
     let errors = Pipe()
     process.executableURL = executable
     process.arguments = ["crash-write"]
+    process.environment = ProcessInfo.processInfo.environment.merging(["PI_TUI_CRASH_LOG": "1"]) { _, new in new }
     process.standardOutput = output
     process.standardError = errors
     try process.run()

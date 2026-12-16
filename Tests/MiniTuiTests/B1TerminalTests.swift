@@ -174,7 +174,9 @@ struct B1CapabilityTests {
         renderer.present(frame)
         let log = try String(contentsOf: directory.appendingPathComponent("pi-tui-debug.log"), encoding: .utf8)
         #expect(log.contains("fullRender:"))
-        #expect(renderer.writeCrashDump("overflow", index: 0, lines: ["overflow"], frame: frame) == directory.appendingPathComponent("pi-tui-crash.log"))
+        let result = renderer.writeCrashDumpResult("overflow", index: 0, lines: ["overflow"], frame: frame,
+            environment: ["PI_TUI_CRASH_LOG": "1"])
+        #expect(result.url == directory.appendingPathComponent("pi-tui-crash.log"))
         let dump = try String(contentsOf: directory.appendingPathComponent("pi-tui-crash.log"), encoding: .utf8)
         #expect(dump.contains("Terminal width: 40"))
         let unconfigured = MainScreenRenderer(terminal: terminal)
